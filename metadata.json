@@ -1,0 +1,8 @@
+{
+  "name": "NVIDIA JetBot ROS AI Kit 3D Studio",
+  "description": "Ứng dụng 3D WebGL/Three.js tương tác toàn diện giới thiệu robot NVIDIA JetBot (Waveshare ROS AI Kit) với mô hình PBR chi tiết, hướng dẫn lắp ráp 7 bước, giả lập lái ROS Lidar SLAM và bảng Telemetry trực tiếp.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NVIDIA JetBot ROS AI Kit 3D Studio</title>
+    <meta
+      name="description"
+      content="Ứng dụng 3D WebGL/Three.js tương tác toàn diện giới thiệu robot NVIDIA JetBot (Waveshare ROS AI Kit) với mô hình PBR chi tiết, hướng dẫn lắp ráp 7 bước, giả lập lái ROS Lidar SLAM và bảng Telemetry trực tiếp."
+    />
+    <meta property="og:title" content="NVIDIA JetBot ROS AI Kit 3D Studio" />
+    <meta
+      property="og:description"
+      content="Ứng dụng 3D WebGL/Three.js tương tác toàn diện giới thiệu robot NVIDIA JetBot (Waveshare ROS AI Kit) với mô hình PBR chi tiết, hướng dẫn lắp ráp 7 bước, giả lập lái ROS Lidar SLAM và bảng Telemetry trực tiếp."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="/src/index.css" />
+  </head>
+  <body data-mode="showroom" data-power="on">
+    <!-- Full-bleed 3D WebGL Viewport Container -->
+    <div id="canvas-container" data-testid="webgl-viewport" aria-label="Không gian 3D NVIDIA JetBot"></div>
+
+    <!-- 3D Hotspot Overlay Labels Container (Projected from 3D coordinates) -->
+    <div id="hotspots-layer" aria-label="Điểm đánh dấu linh kiện 3D"></div>
+
+    <!-- Top Header & 4-Mode Navigation Bar -->
+    <header id="top-nav-bar" class="hud-panel">
+      <div class="brand-cluster">
+        <div class="nvidia-badge" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="#76B900" stroke-width="2.2">
+            <path d="M12 2L2 7l10 5 10-5-10-5z" />
+            <path d="M2 17l10 5 10-5" />
+            <path d="M2 12l10 5 10-5" />
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">
+            NVIDIA JETBOT <span class="brand-accent">ROS AI KIT</span>
+          </div>
+          <div class="brand-subtitle">
+            <span class="student-author-badge" id="student-author-name">Nguyễn Ngọc Kim Ngân 11A</span>
+          </div>
+        </div>
+      </div>
+
+      <nav class="mode-tabs" aria-label="Chế độ chức năng">
+        <button type="button" class="mode-tab active" data-mode-btn="showroom">
+          <span class="tab-index">01</span> Khám phá &amp; Linh kiện
+        </button>
+        <button type="button" class="mode-tab" data-mode-btn="assembly">
+          <span class="tab-index">02</span> Lắp đặt &amp; Exploded View
+        </button>
+        <button type="button" class="mode-tab" data-mode-btn="simulator">
+          <span class="tab-index">03</span> Giả lập Lái &amp; ROS Lidar
+        </button>
+        <button type="button" class="mode-tab" data-mode-btn="telemetry">
+          <span class="tab-index">04</span> Telemetry &amp; Sơ đồ Đấu nối
+        </button>
+      </nav>
+
+      <div class="header-actions">
+        <label class="action-btn file-upload-label" title="Tải mô hình CAD thực tế (.GLB/.GLTF) thay thế mô hình Procedural">
+          <input type="file" id="glb-file-input" accept=".glb,.gltf" class="sr-only" aria-label="Tải file 3D (.GLB/.GLTF)" />
+          <span>Tải file 3D (.GLB/.GLTF)</span>
+        </label>
+        <button type="button" id="btn-reset-model" class="action-btn hidden" title="Khôi phục mô hình Procedural gốc">
+          Khôi phục Procedural
+        </button>
+        <button type="button" id="btn-photo-gallery" class="action-btn" aria-label="Ảnh thực tế linh kiện">
+          Ảnh thực tế (8)
+        </button>
+      </div>
+    </header>
+
+    <!-- Mode 3 Picture-in-Picture Sensor Viewports (FPV Camera + 2D SLAM Radar) -->
+    <aside id="sensor-pip-cluster" class="hud-panel hidden" aria-label="Cảm biến trực tiếp FPV và Lidar SLAM">
+      <div class="pip-card">
+        <div class="pip-header">
+          <span class="pip-title">CAMERA CSI IMX219 (FPV 160°)</span>
+          <span class="pip-badge">8MP · 30FPS</span>
+        </div>
+        <div class="pip-canvas-wrap">
+          <canvas id="fpv-canvas" width="240" height="150"></canvas>
+          <div class="fpv-crosshair" aria-hidden="true"></div>
+          <div class="fpv-telemetry-overlay" id="fpv-hud-text">CSI-0: 1080P | FOV 160°</div>
+        </div>
+      </div>
+
+      <div class="pip-card">
+        <div class="pip-header">
+          <span class="pip-title">RPLIDAR A1 SLAM POINT CLOUD</span>
+          <span class="pip-badge" id="lidar-pip-status">8000 Hz · 360°</span>
+        </div>
+        <div class="pip-canvas-wrap">
+          <canvas id="lidar-radar-canvas" width="240" height="150"></canvas>
+          <div class="fpv-telemetry-overlay" id="lidar-hud-text">Quét: 120 tia · Min: 1.2m</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Mode 1 & Mode 2 Contextual Info Drawer (Right-Bottom Above Dock, Non-Occluding) -->
+    <aside id="context-info-card" class="hud-panel" aria-live="polite">
+      <div class="info-card-header">
+        <div>
+          <span class="info-code-badge" id="info-code">LIDAR-A1M8</span>
+          <h2 class="info-title" id="info-title">1. Cảm biến RPLIDAR A1</h2>
+          <p class="info-subtitle" id="info-subtitle">Vị trí: Cụm xoay laser trên đỉnh</p>
+        </div>
+        <button type="button" id="btn-close-info" class="icon-btn" aria-label="Đóng bảng thông tin chi tiết">✕</button>
+      </div>
+
+      <div class="info-card-body">
+        <div class="info-thumb-row">
+          <img
+            id="info-image"
+            src="/assets/aistudio/1793236899973_8889642223918690408_g3460653462225003312_16bf7651167fdbf1d8da1d81a2d459b9_d0011276.jpg"
+            alt="Ảnh thực tế linh kiện"
+            referrerpolicy="no-referrer"
+            class="info-thumb"
+          />
+          <div class="info-meta-pills">
+            <div class="meta-box">
+              <span class="meta-label" id="info-meta-label-1">ĐIỆN ÁP HOẠT ĐỘNG</span>
+              <span class="meta-val" id="info-voltage">5V DC (Hệ thống quang &amp; Mô-tơ PWM)</span>
+            </div>
+            <div class="meta-box">
+              <span class="meta-label" id="info-meta-label-2">GIAO THỨC KẾT NỐI</span>
+              <span class="meta-val" id="info-protocol">UART Serial (115200 bps) / OPTMAG</span>
+            </div>
+          </div>
+        </div>
+
+        <p class="info-desc" id="info-desc">
+          Cảm biến quét laser 2D 360 độ Slamtec RPLIDAR A1M8 truyền động bằng dây đai cao su tròn từ mô-tơ bước lệch tâm phía sau.
+        </p>
+
+        <div class="specs-grid" id="info-specs-grid"></div>
+      </div>
+    </aside>
+
+    <!-- Mode 3 Wireless Gamepad Widget (Bottom-Right Corner in Simulator Mode) -->
+    <aside id="gamepad-widget" class="hud-panel hidden" aria-label="Tay cầm không dây Waveshare 2.4GHz">
+      <div class="gamepad-header">
+        <div>
+          <span class="gamepad-title">TAY CẦM KHÔNG DÂY WAVESHARE 2.4GHz</span>
+          <span class="gamepad-sub" id="gamepad-conn-status">WASD / Phím mũi tên / Kéo cần Analog / Web Gamepad</span>
+        </div>
+        <div class="shoulder-row">
+          <button type="button" class="shoulder-btn" data-gp-btn="L2" aria-label="Cò vai L2 Giảm tốc">L2 (Chậm)</button>
+          <button type="button" class="shoulder-btn" data-gp-btn="L1" aria-label="Cò vai L1 Còi">L1</button>
+          <button type="button" class="shoulder-btn" data-gp-btn="R1" aria-label="Cò vai R1 Quét Lidar">R1 (Lidar)</button>
+          <button type="button" class="shoulder-btn" data-gp-btn="R2" aria-label="Cò vai R2 Tăng tốc">R2 (Boost)</button>
+        </div>
+      </div>
+
+      <div class="gamepad-shell">
+        <!-- Left D-Pad -->
+        <div class="dpad-cluster" role="group" aria-label="Cụm phím điều hướng D-Pad">
+          <button type="button" class="dpad-btn up" data-drive-dir="forward" aria-label="Tiến lên (W)">▲</button>
+          <button type="button" class="dpad-btn left" data-drive-dir="left" aria-label="Rẽ trái (A)">◀</button>
+          <div class="dpad-center"></div>
+          <button type="button" class="dpad-btn right" data-drive-dir="right" aria-label="Rẽ phải (D)">▶</button>
+          <button type="button" class="dpad-btn down" data-drive-dir="backward" aria-label="Lùi lại (S)">▼</button>
+        </div>
+
+        <!-- Center SELECT / START / HOME & Dual Blue-Neck Analog Sticks -->
+        <div class="center-cluster">
+          <div class="sys-btns">
+            <button type="button" class="sys-pill" data-gp-sys="select" aria-label="Nút SELECT Đổi góc camera">SELECT</button>
+            <button type="button" class="sys-pill home" data-gp-sys="home" aria-label="Nút HOME Đặt lại vị trí">HOME</button>
+            <button type="button" class="sys-pill" data-gp-sys="start" aria-label="Nút START Bật tắt tự hành">START</button>
+          </div>
+          <div class="sticks-row">
+            <div class="analog-well" id="stick-left-well" title="Kéo cần Analog trái để tiến/lùi">
+              <div class="analog-neck"></div>
+              <div class="analog-cap" id="stick-left-cap"></div>
+            </div>
+            <div class="analog-well" id="stick-right-well" title="Kéo cần Analog phải để xoay hướng">
+              <div class="analog-neck"></div>
+              <div class="analog-cap" id="stick-right-cap"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right ABXY Buttons (Y top pink/yellow, X left blue, B right red, A bottom green) -->
+        <div class="abxy-cluster" role="group" aria-label="Cụm nút chức năng A B X Y">
+          <button type="button" class="abxy-btn btn-y" data-gp-action="y" aria-label="Nút Y Thêm vật cản">Y</button>
+          <button type="button" class="abxy-btn btn-x" data-gp-action="x" aria-label="Nút X Bật tắt Lidar">X</button>
+          <button type="button" class="abxy-btn btn-b" data-gp-action="b" aria-label="Nút B Phanh khẩn cấp">B</button>
+          <button type="button" class="abxy-btn btn-a" data-gp-action="a" aria-label="Nút A Tự hành tránh vật cản">A</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Mode 4 Live Telemetry & Interactive Wiring Dashboard -->
+    <section id="telemetry-dashboard" class="hud-panel hidden" aria-label="Bảng Telemetry và Sơ đồ Đấu nối">
+      <div class="dash-top-row">
+        <!-- Card 1: 3S 18650 Battery Telemetry -->
+        <div class="telemetry-card">
+          <div class="t-card-head">
+            <span class="t-card-label">ĐIỆN ÁP PIN 18650 (3S LI-ION)</span>
+            <span class="t-card-badge" id="tele-bat-pct">100%</span>
+          </div>
+          <div class="t-big-val">
+            <span id="tele-bat-volt">12.60</span> <small>V / 12.6V MAX</small>
+          </div>
+          <div class="t-progress-bar">
+            <div id="tele-bat-bar" class="t-progress-fill" style="width: 100%"></div>
+          </div>
+          <div class="t-sub-row" id="tele-cells-text">
+            Cell 1: 4.20V · Cell 2: 4.20V · Cell 3: 4.20V | Dòng: 1.20A (15.1W)
+          </div>
+        </div>
+
+        <!-- Card 2: Dual DC Motor Encoder RPM -->
+        <div class="telemetry-card">
+          <div class="t-card-head">
+            <span class="t-card-label">TỐC ĐỘ 2 ĐỘNG CƠ DC (ENCODER AB)</span>
+            <span class="t-card-badge">Tối đa 330 RPM</span>
+          </div>
+          <div class="rpm-dual-grid">
+            <div class="rpm-box">
+              <span class="rpm-label">BÁNH TRÁI (M1)</span>
+              <span class="rpm-val" id="tele-left-rpm">0 <small>RPM</small></span>
+            </div>
+            <div class="rpm-box">
+              <span class="rpm-label">BÁNH PHẢI (M2)</span>
+              <span class="rpm-val" id="tele-right-rpm">0 <small>RPM</small></span>
+            </div>
+          </div>
+          <div class="t-sub-row" id="tele-vel-text">
+            Vận tốc dài: 0.00 m/s · Góc lái: 0.00 rad/s · PID Closed-Loop
+          </div>
+        </div>
+
+        <!-- Card 3: RPLIDAR A1 & Jetson Nano Status -->
+        <div class="telemetry-card">
+          <div class="t-card-head">
+            <span class="t-card-label">CẢM BIẾN RPLIDAR A1 &amp; JETSON NANO</span>
+            <span class="t-card-badge" id="tele-lidar-hz">8000 Hz</span>
+          </div>
+          <div class="rpm-dual-grid">
+            <div class="rpm-box">
+              <span class="rpm-label">GÓC QUÉT LIDAR</span>
+              <span class="rpm-val" id="tele-lidar-angle">142°</span>
+            </div>
+            <div class="rpm-box">
+              <span class="rpm-label">NHIỆT ĐỘ GPU/CPU</span>
+              <span class="rpm-val" id="tele-cpu-temp">44.5°C</span>
+            </div>
+          </div>
+          <div class="t-sub-row" id="tele-gpu-text">
+            Tải GPU Maxwell (128-core): 42% · Quạt PWM: 2400 RPM
+          </div>
+        </div>
+
+        <!-- Card 4: Virtual Rear 0.91" OLED Screen -->
+        <div class="telemetry-card oled-preview-card">
+          <div class="t-card-head">
+            <span class="t-card-label">MÀN HÌNH OLED 0.91" PHÍA ĐUÔI XE</span>
+            <button type="button" id="btn-toggle-power" class="mini-power-btn" aria-label="Gạt công tắc nguồn ON/OFF">
+              Công tắc: ON
+            </button>
+          </div>
+          <div class="virtual-oled-screen" id="virtual-oled-dom">
+            <div class="oled-line">IP: 192.168.1.108</div>
+            <div class="oled-line green">BAT: 12.60V (100%)</div>
+            <div class="oled-line cyan">ROS: SCANNING | 15.1W</div>
+          </div>
+          <div class="t-sub-row">Giao tiếp I2C (0x3C) · Độ phân giải 128×32 px</div>
+        </div>
+      </div>
+
+      <!-- Interactive Block & Wiring Diagram -->
+      <div class="wiring-diagram-container">
+        <div class="wiring-header">
+          <div>
+            <h3 class="wiring-title">SƠ ĐỒ KHỐI ĐẤU NỐI DỮ LIỆU &amp; NGUỒN ĐIỆN (HARDWARE ARCHITECTURE)</h3>
+            <p class="wiring-sub">Nhấp vào từng khối linh kiện để xem chi tiết luồng cấp nguồn 12.6V/5V và giao thức truyền thông ROS.</p>
+          </div>
+          <div class="wiring-legend">
+            <span class="legend-item"><i class="dot-power"></i> Nguồn điện (12.6V / 5V)</span>
+            <span class="legend-item"><i class="dot-data"></i> Dữ liệu (CSI-2 / UART / I2C / PWM)</span>
+            <span class="legend-item"><i class="dot-rf"></i> Không dây (Wi-Fi MIMO / 2.4GHz)</span>
+          </div>
+        </div>
+
+        <div class="wiring-stage" id="wiring-stage">
+          <svg id="wiring-svg" viewBox="0 0 1000 360" preserveAspectRatio="none"></svg>
+          <div id="wiring-nodes-layer"></div>
+        </div>
+
+        <div class="wiring-inspector" id="wiring-inspector">
+          <span class="inspector-badge" id="wiring-sel-bus">USB 3.0 / MIPI CSI-2 / I2C / GPIO 40-pin</span>
+          <strong id="wiring-sel-title">NVIDIA Jetson Nano 4GB:</strong>
+          <span id="wiring-sel-desc">Xử lý trung tâm các thuật toán ROS SLAM, mạng nơ-ron sâu TensorRT, OpenCV và giao tiếp không dây.</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Unified Collapsible Bottom Control Dock -->
+    <div id="bottom-dock-wrapper">
+      <button type="button" id="btn-toggle-dock" class="dock-collapse-handle" aria-label="Thu gọn hoặc mở rộng bảng điều khiển">
+        <span id="dock-toggle-label">▾ Thu gọn bảng điều khiển [H]</span>
+      </button>
+
+      <footer id="bottom-dock" class="hud-panel" aria-label="Bảng điều khiển trung tâm">
+        <!-- Mode 1 Controls: 8 Component Hotspots + Showroom Toggles -->
+        <div id="dock-mode-showroom" class="dock-section">
+          <div class="dock-row-top">
+            <span class="dock-section-title">8 ĐIỂM HOTSPOT LINH KIỆN (CLICK ĐỂ BAY CAMERA TỚI CẬN CẢNH):</span>
+            <div class="dock-toggles">
+              <button type="button" id="btn-auto-rotate" class="ctrl-pill" aria-pressed="false">
+                Tự động xoay: TẮT
+              </button>
+              <button type="button" id="btn-toggle-lidar-tier" class="ctrl-pill" aria-pressed="true">
+                Tầng RPLIDAR: HIỆN
+              </button>
+              <button type="button" id="btn-reset-camera" class="ctrl-pill">
+                Góc nhìn Toàn cảnh
+              </button>
+            </div>
+          </div>
+          <div class="hotspot-pills-grid" id="hotspot-buttons-container" role="group" aria-label="Danh sách 8 linh kiện chính"></div>
+        </div>
+
+        <!-- Mode 2 Controls: Exploded View Slider + 7-Step Assembly Wizard -->
+        <div id="dock-mode-assembly" class="dock-section hidden">
+          <div class="assembly-split">
+            <!-- Left: Exploded View Slider -->
+            <div class="exploded-control-box">
+              <div class="exploded-head">
+                <label for="exploded-slider" class="dock-section-title">THANH TRƯỢT EXPLODED VIEW (BUNG CÁC TẦNG 3D):</label>
+                <span class="exploded-val" id="exploded-percent-label">0%</span>
+              </div>
+              <input
+                type="range"
+                id="exploded-slider"
+                min="0"
+                max="100"
+                step="1"
+                value="0"
+                class="nvidia-slider"
+                aria-label="Thanh trượt Exploded View tách rời các tầng linh kiện"
+              />
+              <div class="exploded-presets">
+                <button type="button" class="mini-pill" data-explode-preset="0">0% Nguyên bản</button>
+                <button type="button" class="mini-pill" data-explode-preset="45">45% Quan sát mạch</button>
+                <button type="button" class="mini-pill" data-explode-preset="100">100% Tách toàn bộ</button>
+              </div>
+            </div>
+
+            <!-- Right: 7-Step Assembly Navigator -->
+            <div class="step-wizard-box">
+              <div class="step-wizard-head">
+                <span class="dock-section-title" id="assembly-step-indicator">QUY TRÌNH LẮP RÁP: BƯỚC 7 / 7 (HOÀN TẤT)</span>
+                <div class="step-nav-btns">
+                  <button type="button" id="btn-step-prev" class="ctrl-pill" aria-label="Lùi bước lắp đặt">◀ Bước trước</button>
+                  <button type="button" id="btn-step-next" class="ctrl-pill primary" aria-label="Tiến bước lắp đặt">Bước tiếp ▶</button>
+                </div>
+              </div>
+              <div class="step-dots-row" id="step-dots-container" role="group" aria-label="Chọn nhanh 7 bước lắp đặt"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Mode 3 Controls: Driving & Lidar SLAM Toolbar -->
+        <div id="dock-mode-simulator" class="dock-section hidden">
+          <div class="sim-toolbar">
+            <div class="sim-controls-left">
+              <button type="button" id="btn-toggle-lidar-scan" class="ctrl-pill primary" aria-pressed="true">
+                Tia Laser RPLIDAR 360°: BẬT
+              </button>
+              <button type="button" id="btn-toggle-autopilot" class="ctrl-pill" aria-pressed="false">
+                Tự hành Tránh vật cản (ROS Nav): TẮT
+              </button>
+              <button type="button" id="btn-add-obstacle" class="ctrl-pill">
+                + Thêm Chướng ngại vật
+              </button>
+              <button type="button" id="btn-clear-obstacles" class="ctrl-pill">
+                Xóa Vật cản
+              </button>
+              <button type="button" id="btn-reset-pose" class="ctrl-pill">
+                Đặt lại Vị trí (0, 0)
+              </button>
+            </div>
+            <div class="sim-readout" id="sim-status-bar">
+              Tọa độ: X=0.00m, Z=0.00m | Vận tốc: 0.00 m/s | Vật cản: 6 khối
+            </div>
+          </div>
+        </div>
+
+        <!-- Mode 4 Controls: Quick Actions in Telemetry Mode -->
+        <div id="dock-mode-telemetry" class="dock-section hidden">
+          <div class="sim-toolbar">
+            <span class="dock-section-title">CHẾ ĐỘ TELEMETRY &amp; SƠ ĐỒ KHỐI:</span>
+            <div class="sim-controls-left">
+              <button type="button" id="btn-tele-test-load" class="ctrl-pill primary">
+                Giả lập Tải Động cơ 80% (Test sụt áp &amp; RPM)
+              </button>
+              <button type="button" id="btn-tele-View3d" class="ctrl-pill">
+                Quay lại Khám phá Mô hình 3D
+              </button>
+            </div>
+          </div>
+        </div>
+      </footer>
+    </div>
+
+    <!-- Real Hardware Photo Gallery Modal -->
+    <dialog id="photo-gallery-modal" class="gallery-modal" aria-label="Bộ sưu tập ảnh thực tế NVIDIA JetBot">
+      <div class="gallery-modal-content hud-panel">
+        <div class="gallery-header">
+          <div>
+            <h2 class="gallery-title">ẢNH THỰC TẾ &amp; BẢN VẼ KỸ THUẬT NVIDIA JETBOT (WAVESHARE ROS AI KIT)</h2>
+            <p class="gallery-subtitle">Đối chiếu trực tiếp mô hình 3D Procedural với hình chụp thực tế các góc độ linh kiện</p>
+          </div>
+          <button type="button" id="btn-close-gallery" class="icon-btn" aria-label="Đóng bộ sưu tập ảnh">✕</button>
+        </div>
+        <div class="gallery-grid" id="gallery-grid-container"></div>
+      </div>
+    </dialog>
+
+    <script type="module" src="/src/index.ts"></script>
+  </body>
+</html>
