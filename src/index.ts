@@ -23,8 +23,27 @@ import {
   type HotspotSpec,
 } from './data';
 import { gsap } from './gsapCompat';
+import {
+  buildAprilTagMazeScene,
+  MAZE_START_POSE,
+  ROOM_HALF_M,
+  type AprilTagMazeSceneHandles,
+  type AprilTagBoard,
+  type MazeObstacle,
+} from './apriltagMazeScene';
+import {
+  AprilTagNavigator,
+  CAMERA_INTRINSICS,
+  stepMazePose,
+} from './apriltagNavigator';
+import {
+  BotCodeExecutor,
+  parseBotCode,
+  CODE_PRESET_SQUARE,
+  CODE_PRESET_TRIANGLE,
+} from './botCodeDrawer';
 
-type AppMode = 'showroom' | 'assembly' | 'simulator' | 'telemetry';
+type AppMode = 'showroom' | 'assembly' | 'simulator' | 'telemetry' | 'apriltag';
 
 // Detect software WebGL (SwiftShader / llvmpipe) per threejs skill
 const isSoftwareGl = (() => {
@@ -119,12 +138,31 @@ class JetBotWebApp {
 
   private hotspotPinEls = new Map<number, HTMLButtonElement>();
 
+  // Mode 05: AprilTag Maze, Perception, Drag-and-Drop & Shared Code-to-Trajectory Drawer
+  private mazeScene!: AprilTagMazeSceneHandles;
+  private mazeNavigator = new AprilTagNavigator();
+  private codeExecutor = new BotCodeExecutor();
+  private apriltagFpvCamera!: THREE.PerspectiveCamera;
+  private apriltagFpvRenderer?: THREE.WebGLRenderer;
+  private fullHudHidden = false;
+  private dragPointerNdc = new THREE.Vector2();
+  private dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  private dragIntersect = new THREE.Vector3();
+  private dragRaycaster = new THREE.Raycaster();
+  private activeDragTarget:
+    | { kind: 'apriltag'; board: AprilTagBoard }
+    | { kind: 'obstacle'; obstacle: MazeObstacle }
+    | null = null;
+  private selectedTagBoard: AprilTagBoard | null = null;
+
   constructor() {
     this.lidarDistances = new Float32Array(this.lidarRaysCount).fill(8.0);
     this.initThreeScene();
     this.buildArenaAndLidarVisuals();
+    this.initAprilTagMazeAndCodeDrawer();
     this.initUI();
     this.selectHotspot(1, false);
+    this.exposeDebugHook();
     this.startRenderLoop();
   }
 
@@ -144,6 +182,15 @@ class JetBotWebApp {
     this.camera.position.set(2.35, 1.85, 2.55);
 
     this.fpvCamera = new THREE.PerspectiveCamera(110, 240 / 150, 0.05, 45);
+    const vfovDeg =
+      (2 * Math.atan(CAMERA_INTRINSICS.height / (2 * CAMERA_INTRINSICS.fy)) * 180) /
+      Math.PI;
+    this.apriltagFpvCamera = new THREE.PerspectiveCamera(
+      vfovDeg,
+      CAMERA_INTRINSICS.width / CAMERA_INTRINSICS.height,
+      0.02,
+      16
+    );
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl,
@@ -340,6 +387,89 @@ class JetBotWebApp {
     this.setArenaObstaclesVisible(false);
   }
 
+  private initAprilTagMazeAndCodeDrawer(): void {
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    this.mazeScene = buildAprilTagMazeScene(maxAniso, !isSoftwareGl);
+    this.scene.add(this.mazeScene.root);
+
+    this.codeExecutor.trail.root.visible = false;
+    this.scene.add(this.codeExecutor.trail.root);
+
+    const domEl = this.renderer.domElement;
+
+    const updatePointerNdc = (e: PointerEvent) => {
+      const rect = domEl.getBoundingClientRect();
+      this.dragPointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      this.dragPointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    };
+
+    domEl.addEventListener('pointerdown', (e) => {
+      if (this.mode !== 'apriltag' || e.button !== 0) return;
+      updatePointerNdc(e);
+      this.dragRaycaster.setFromCamera(this.dragPointerNdc, this.camera);
+      const hits = this.dragRaycaster.intersectObjects(
+        this.mazeScene.getDraggables(),
+        false
+      );
+      if (hits.length === 0) return;
+
+      const hitObj = hits[0].object;
+      const dragType = hitObj.userData.dragType;
+      if (dragType === 'apriltag') {
+        const tagId = Number(hitObj.userData.tagId);
+        const board = this.mazeScene.tagBoards.find((b) => b.tagId === tagId);
+        if (board) {
+          this.activeDragTarget = { kind: 'apriltag', board };
+          this.selectedTagBoard = board;
+          this.controls.enabled = false;
+          domEl.style.cursor = 'grabbing';
+        }
+      } else if (dragType === 'obstacle') {
+        const obsId = String(hitObj.userData.obstacleId);
+        const obstacle = this.mazeScene.obstacles.find((o) => o.id === obsId);
+        if (obstacle) {
+          this.activeDragTarget = { kind: 'obstacle', obstacle };
+          this.controls.enabled = false;
+          domEl.style.cursor = 'grabbing';
+        }
+      }
+    });
+
+    domEl.addEventListener('pointermove', (e) => {
+      if (this.mode !== 'apriltag') return;
+      updatePointerNdc(e);
+      if (!this.activeDragTarget) return;
+
+      this.dragRaycaster.setFromCamera(this.dragPointerNdc, this.camera);
+      if (!this.dragRaycaster.ray.intersectPlane(this.dragPlane, this.dragIntersect)) {
+        return;
+      }
+
+      const limit = ROOM_HALF_M - 0.16;
+      const cx = Math.max(-limit, Math.min(limit, this.dragIntersect.x));
+      const cz = Math.max(-limit, Math.min(limit, this.dragIntersect.z));
+
+      if (this.activeDragTarget.kind === 'apriltag') {
+        this.activeDragTarget.board.group.position.set(cx, 0, cz);
+      } else {
+        const obs = this.activeDragTarget.obstacle;
+        obs.mesh.position.set(cx, obs.height / 2, cz);
+        obs.x = cx;
+        obs.z = cz;
+      }
+    });
+
+    const endDrag = () => {
+      if (!this.activeDragTarget) return;
+      this.activeDragTarget = null;
+      this.controls.enabled = true;
+      domEl.style.cursor = '';
+    };
+    domEl.addEventListener('pointerup', endDrag);
+    domEl.addEventListener('pointercancel', endDrag);
+    window.addEventListener('pointerup', endDrag);
+  }
+
   private spawnObstacle(
     x: number,
     z: number,
@@ -515,14 +645,188 @@ class JetBotWebApp {
 
     // 8. Real Hardware Photo Gallery Modal
     this.initPhotoGallery();
+
+    // 9. Mode 05 Controls, Shared Code Drawer & Full HUD Toggle
+    this.initAprilTagAndCodeUI();
+  }
+
+  private toggleFullHud(force?: boolean): void {
+    this.fullHudHidden = force !== undefined ? force : !this.fullHudHidden;
+    document.body.classList.toggle('hud-hidden', this.fullHudHidden);
+    document
+      .getElementById('btn-show-hud-corner')
+      ?.classList.toggle('hidden', !this.fullHudHidden);
+  }
+
+  private initAprilTagAndCodeUI(): void {
+    // Full HUD Hide/Show buttons
+    document
+      .getElementById('btn-toggle-full-hud')
+      ?.addEventListener('click', () => this.toggleFullHud(true));
+    document
+      .getElementById('btn-maze-hide-hud')
+      ?.addEventListener('click', () => this.toggleFullHud(true));
+    document
+      .getElementById('btn-show-hud-corner')
+      ?.addEventListener('click', () => this.toggleFullHud(false));
+
+    // Mode 05 Maze Run Controls
+    document.getElementById('btn-maze-run-1')?.addEventListener('click', () => {
+      this.startMazeRuns(1);
+    });
+    document.getElementById('btn-maze-run-3')?.addEventListener('click', () => {
+      this.startMazeRuns(3);
+    });
+    document.getElementById('btn-maze-stop')?.addEventListener('click', () => {
+      this.mazeNavigator.stop();
+      this.codeExecutor.stop('Đã dừng');
+      this.updateAprilTagHudDom();
+    });
+    document.getElementById('btn-maze-add-obs')?.addEventListener('click', () => {
+      // Spawn a realistic crate 0.55 m ahead of the robot (or inside room) for instant obstacle testing
+      const dist = 0.55;
+      const ox = Math.max(
+        -ROOM_HALF_M + 0.25,
+        Math.min(ROOM_HALF_M - 0.25, this.pose.x + Math.sin(this.pose.heading) * dist)
+      );
+      const oz = Math.max(
+        -ROOM_HALF_M + 0.25,
+        Math.min(ROOM_HALF_M - 0.25, this.pose.z + Math.cos(this.pose.heading) * dist)
+      );
+      const kind = this.mazeScene.obstacles.length % 2 === 0 ? 'box' : 'cylinder';
+      this.mazeScene.addPhysicalObstacle(ox, oz, kind);
+    });
+    document.getElementById('btn-maze-reset')?.addEventListener('click', () => {
+      this.mazeNavigator.stop();
+      this.codeExecutor.stop('Đã đặt lại phòng');
+      this.codeExecutor.clearTrail();
+      this.mazeScene.resetLayout();
+      this.resetPoseToMazeStart();
+      this.updateAprilTagHudDom();
+    });
+
+    // Shared Code-to-Trajectory Drawer (Modes 03 & 05)
+    const codePanel = document.getElementById('code-drawer-panel')!;
+    const codeInput = document.getElementById('bot-code-input') as HTMLTextAreaElement;
+    const codeStatus = document.getElementById('bot-code-status')!;
+    const collapseBtn = document.getElementById('btn-code-collapse')!;
+
+    collapseBtn.addEventListener('click', () => {
+      const collapsed = codePanel.classList.toggle('collapsed');
+      collapseBtn.textContent = collapsed ? '+' : '−';
+    });
+
+    document
+      .getElementById('btn-code-preset-square')
+      ?.addEventListener('click', () => {
+        codeInput.value = CODE_PRESET_SQUARE;
+        codeStatus.classList.remove('error');
+        codeStatus.textContent = 'Đã nạp mẫu Hình vuông (90°)';
+      });
+
+    document
+      .getElementById('btn-code-preset-triangle')
+      ?.addEventListener('click', () => {
+        codeInput.value = CODE_PRESET_TRIANGLE;
+        codeStatus.classList.remove('error');
+        codeStatus.textContent = 'Đã nạp mẫu Hình tam giác (120°)';
+      });
+
+    document.getElementById('btn-code-run')?.addEventListener('click', () => {
+      this.runBotCodeFromText(codeInput.value);
+    });
+
+    document.getElementById('btn-code-stop')?.addEventListener('click', () => {
+      this.codeExecutor.stop('Đã dừng bởi người dùng');
+      codeStatus.classList.remove('error');
+      codeStatus.textContent = 'Đã dừng';
+    });
+
+    document.getElementById('btn-code-clear')?.addEventListener('click', () => {
+      this.codeExecutor.clearTrail();
+      codeStatus.classList.remove('error');
+      codeStatus.textContent = 'Đã xóa nét vẽ trên sàn';
+    });
+  }
+
+  private resetPoseToMazeStart(): void {
+    this.pose = {
+      x: MAZE_START_POSE.x,
+      z: MAZE_START_POSE.z,
+      heading: MAZE_START_POSE.heading,
+      leftWheelAngle: 0,
+      rightWheelAngle: 0,
+      casterSwivelAngle: 0,
+      casterRollAngle: 0,
+      leftRpm: 0,
+      rightRpm: 0,
+      linearVelocity: 0,
+      angularVelocity: 0,
+    };
+    this.updateRobotTransform();
+  }
+
+  private startMazeRuns(totalRuns: 1 | 3): void {
+    this.codeExecutor.stop();
+    this.resetPoseToMazeStart();
+    this.mazeNavigator.startRun(totalRuns);
+    this.updateAprilTagHudDom();
+  }
+
+  private runBotCodeFromText(source: string): { ok: boolean; error?: string } {
+    const codeStatus = document.getElementById('bot-code-status');
+    const parsed = parseBotCode(source);
+    if (!parsed.ok) {
+      if (codeStatus) {
+        codeStatus.classList.add('error');
+        codeStatus.textContent = parsed.error ?? 'Lỗi cú pháp';
+      }
+      return { ok: false, error: parsed.error };
+    }
+
+    const activeMode: 'simulator' | 'apriltag' =
+      this.mode === 'apriltag' ? 'apriltag' : 'simulator';
+
+    if (activeMode === 'apriltag') {
+      this.mazeNavigator.stop();
+    } else {
+      this.autopilotEnabled = false;
+      this.syncAutopilotBtn();
+    }
+
+    this.codeExecutor.start(parsed.commands, this.pose, activeMode);
+    if (codeStatus) {
+      codeStatus.classList.remove('error');
+      codeStatus.textContent = `Đang chạy ${parsed.commands.length} bước...`;
+    }
+    return { ok: true };
   }
 
   private initDrivingControls(): void {
-    // Keyboard WASD + Arrow keys
+    // Keyboard WASD + Arrow keys + H (HUD) + Q/E (rotate selected AprilTag)
     window.addEventListener('keydown', (e) => {
-      if (e.key === 'h' || e.key === 'H') {
-        document.getElementById('btn-toggle-dock')?.click();
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'TEXTAREA' ||
+          target.tagName === 'INPUT' ||
+          target.isContentEditable)
+      ) {
         return;
+      }
+      if (e.key === 'h' || e.key === 'H') {
+        this.toggleFullHud();
+        return;
+      }
+      if (this.mode === 'apriltag' && this.selectedTagBoard) {
+        if (e.key === 'q' || e.key === 'Q') {
+          this.selectedTagBoard.group.rotation.y += Math.PI / 12;
+          return;
+        }
+        if (e.key === 'e' || e.key === 'E') {
+          this.selectedTagBoard.group.rotation.y -= Math.PI / 12;
+          return;
+        }
       }
       this.heldKeys.add(e.key.toLowerCase());
     });
@@ -924,8 +1228,27 @@ class JetBotWebApp {
   }
 
   public switchMode(nextMode: AppMode): void {
+    const prevMode = this.mode;
     this.mode = nextMode;
     document.body.setAttribute('data-mode', nextMode);
+
+    // Stop active autonomous tasks when changing mode
+    if (prevMode === 'apriltag' && nextMode !== 'apriltag') {
+      this.mazeNavigator.stop();
+      this.codeExecutor.stop();
+      this.mazeScene.root.visible = false;
+      this.arenaGroup.visible = true;
+      this.jetbot.root.scale.setScalar(1);
+      this.contactShadow.scale.setScalar(1);
+      this.scene.background = new THREE.Color(0x090c10);
+      this.scene.fog = new THREE.FogExp2(0x090c10, 0.032);
+      this.controls.minDistance = 0.85;
+      this.controls.maxDistance = 18;
+      this.codeExecutor.clearTrail();
+    } else if (prevMode === 'simulator' && nextMode !== 'simulator') {
+      this.codeExecutor.stop();
+      this.codeExecutor.clearTrail();
+    }
 
     // Update top nav active state
     document.querySelectorAll<HTMLButtonElement>('[data-mode-btn]').forEach((btn) => {
@@ -937,12 +1260,20 @@ class JetBotWebApp {
     document.getElementById('dock-mode-assembly')?.classList.toggle('hidden', nextMode !== 'assembly');
     document.getElementById('dock-mode-simulator')?.classList.toggle('hidden', nextMode !== 'simulator');
     document.getElementById('dock-mode-telemetry')?.classList.toggle('hidden', nextMode !== 'telemetry');
+    document.getElementById('dock-mode-apriltag')?.classList.toggle('hidden', nextMode !== 'apriltag');
 
     // Toggle auxiliary overlays
     document.getElementById('hotspots-layer')?.classList.toggle('hidden', nextMode !== 'showroom');
     document.getElementById('sensor-pip-cluster')?.classList.toggle('hidden', nextMode !== 'simulator');
     document.getElementById('gamepad-widget')?.classList.toggle('hidden', nextMode !== 'simulator');
     document.getElementById('telemetry-dashboard')?.classList.toggle('hidden', nextMode !== 'telemetry');
+    document.getElementById('apriltag-hud-cluster')?.classList.toggle('hidden', nextMode !== 'apriltag');
+    document
+      .getElementById('code-drawer-panel')
+      ?.classList.toggle('hidden', nextMode !== 'simulator' && nextMode !== 'apriltag');
+
+    this.codeExecutor.trail.root.visible =
+      nextMode === 'simulator' || nextMode === 'apriltag';
 
     const infoCard = document.getElementById('context-info-card')!;
     if (nextMode === 'showroom') {
@@ -968,6 +1299,10 @@ class JetBotWebApp {
       this.targetExplodedFactor = 0;
       this.setAssemblyStep(7, false);
       this.jetbot.groups.rplidarAssy.visible = true;
+      this.pose.x = 0;
+      this.pose.z = 0;
+      this.pose.heading = 0;
+      this.updateRobotTransform();
       this.setArenaObstaclesVisible(true);
       this.flyCameraTo([0, 4.5, -5.2], [this.pose.x, 0.6, this.pose.z]);
     } else if (nextMode === 'telemetry') {
@@ -975,6 +1310,23 @@ class JetBotWebApp {
       this.targetExplodedFactor = 0;
       this.setAssemblyStep(7, false);
       this.setArenaObstaclesVisible(false);
+    } else if (nextMode === 'apriltag') {
+      infoCard.classList.add('hidden');
+      this.targetExplodedFactor = 0;
+      this.setAssemblyStep(7, false);
+      this.jetbot.groups.rplidarAssy.visible = true;
+      this.setArenaObstaclesVisible(false);
+      this.arenaGroup.visible = false;
+      this.mazeScene.root.visible = true;
+      this.jetbot.root.scale.setScalar(0.1);
+      this.contactShadow.scale.setScalar(0.1);
+      this.scene.background = new THREE.Color(0x1b2028);
+      this.scene.fog = null;
+      this.controls.minDistance = 0.45;
+      this.controls.maxDistance = 10;
+      this.resetPoseToMazeStart();
+      this.flyCameraTo([0, 3.65, -3.55], [0, 0.1, 0.05]);
+      this.updateAprilTagHudDom();
     }
   }
 
@@ -1373,6 +1725,334 @@ class JetBotWebApp {
     this.lidarLinesMesh.visible = prevLines;
   }
 
+  private renderAprilTagFpvAndOverlay(): void {
+    const fpvCanvas = document.getElementById(
+      'apriltag-fpv-canvas'
+    ) as HTMLCanvasElement | null;
+    if (!fpvCanvas) return;
+
+    if (!this.apriltagFpvRenderer) {
+      this.apriltagFpvRenderer = new THREE.WebGLRenderer({
+        canvas: fpvCanvas,
+        antialias: false,
+      });
+      this.apriltagFpvRenderer.outputColorSpace = THREE.SRGBColorSpace;
+      this.apriltagFpvRenderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.apriltagFpvRenderer.setSize(224, 168, false);
+    }
+
+    this.jetbot.root.updateMatrixWorld(true);
+    this.jetbot.fpvCameraAnchor.getWorldPosition(_fpvWorldPos);
+    const lookX = _fpvWorldPos.x + Math.sin(this.pose.heading);
+    const lookZ = _fpvWorldPos.z + Math.cos(this.pose.heading);
+    this.apriltagFpvCamera.position.copy(_fpvWorldPos);
+    this.apriltagFpvCamera.lookAt(lookX, _fpvWorldPos.y, lookZ);
+    this.apriltagFpvRenderer.render(this.scene, this.apriltagFpvCamera);
+
+    // Draw AprilTag green detection box + red center dot + ID / z_m overlay
+    const overlay = document.getElementById(
+      'apriltag-fpv-overlay'
+    ) as HTMLCanvasElement | null;
+    if (!overlay) return;
+    const ctx = overlay.getContext('2d');
+    if (!ctx) return;
+
+    const w = overlay.width;
+    const h = overlay.height;
+    ctx.clearRect(0, 0, w, h);
+
+    // Subtle center crosshair
+    ctx.strokeStyle = 'rgba(226, 232, 240, 0.35)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(w / 2 - 8, h / 2);
+    ctx.lineTo(w / 2 + 8, h / 2);
+    ctx.moveTo(w / 2, h / 2 - 8);
+    ctx.lineTo(w / 2, h / 2 + 8);
+    ctx.stroke();
+
+    const scaleX = w / CAMERA_INTRINSICS.width;
+    const scaleY = h / CAMERA_INTRINSICS.height;
+
+    for (const tag of this.mazeNavigator.lastCameraResult.visibleTags) {
+      if (tag.corners.length === 4) {
+        ctx.strokeStyle = '#4ade80';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(tag.corners[0][0] * scaleX, tag.corners[0][1] * scaleY);
+        for (let i = 1; i < 4; i++) {
+          ctx.lineTo(tag.corners[i][0] * scaleX, tag.corners[i][1] * scaleY);
+        }
+        ctx.closePath();
+        ctx.stroke();
+      }
+      const cx = tag.centerX * scaleX;
+      const cy = tag.centerY * scaleY;
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 3, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(9, 12, 16, 0.72)';
+      ctx.fillRect(Math.max(2, cx - 34), Math.max(2, cy - 22), 78, 14);
+      ctx.fillStyle = '#a3e635';
+      ctx.font = 'bold 9.5px JetBrains Mono, monospace';
+      ctx.fillText(
+        `ID:${tag.tagId} z=${tag.zM.toFixed(2)}m`,
+        Math.max(4, cx - 31),
+        Math.max(12, cy - 12)
+      );
+    }
+  }
+
+  private updateAprilTagHudDom(): void {
+    const st = this.mazeNavigator.getStatus();
+    const cam = this.mazeNavigator.lastCameraResult;
+    const lid = this.mazeNavigator.lastLidarResult;
+    const ts = this.mazeNavigator.tagState;
+
+    const targetEl = document.getElementById('at-target-label');
+    if (targetEl) targetEl.textContent = `TAG ${st.targetTagId}`;
+
+    const runEl = document.getElementById('at-run-label');
+    if (runEl) runEl.textContent = `${st.currentRun}/${st.totalRuns}`;
+
+    const phaseEl = document.getElementById('at-phase-label');
+    if (phaseEl) {
+      phaseEl.textContent = st.phase;
+      phaseEl.classList.toggle('warn', st.phase === 'OBSTACLE_STOP');
+    }
+
+    const roadEl = document.getElementById('at-road-label');
+    if (roadEl) {
+      roadEl.textContent = cam.roadStatus;
+      roadEl.classList.toggle('ok', cam.roadStatus === 'Đường trống');
+      roadEl.classList.toggle('warn', cam.roadStatus === 'Vật cản');
+    }
+
+    const lidarEl = document.getElementById('at-lidar-label');
+    if (lidarEl) {
+      lidarEl.textContent = lid.obstacleStop
+        ? `${lid.frontMinM.toFixed(2)} m (DỪNG)`
+        : `${lid.frontMinM.toFixed(2)} m`;
+      lidarEl.classList.toggle('warn', lid.obstacleStop);
+    }
+
+    const poseEl = document.getElementById('at-tag-pose-label');
+    if (poseEl) {
+      poseEl.textContent =
+        ts.seen && ts.tag_id !== null
+          ? `ID ${ts.tag_id} · x=${ts.x_m.toFixed(2)}m · z=${ts.z_m.toFixed(2)}m`
+          : 'Chưa thấy tag';
+    }
+
+    const footEl = document.getElementById('at-status-line');
+    if (footEl) footEl.textContent = st.statusMessage;
+
+    const summaryEl = document.getElementById('maze-dock-summary');
+    if (summaryEl) {
+      const doneRuns = st.runHistory.filter((r) => r.success).length;
+      summaryEl.textContent = `Lượt đạt: ${doneRuns}/${st.totalRuns} · Tag: ${st.completedTagsInRun}/4 · Va chạm: ${st.collisionsInRun} · Vạch đỏ: ${st.redLineCrossingsInRun}`;
+    }
+  }
+
+  private syncCodeStatusDom(): void {
+    const codeStatus = document.getElementById('bot-code-status');
+    if (!codeStatus) return;
+    const cs = this.codeExecutor.getStatus();
+    if (cs.running) {
+      codeStatus.classList.remove('error');
+      codeStatus.textContent = `Đang chạy bước ${cs.currentStepIndex + 1}/${cs.totalSteps} · ${cs.penDown ? 'Hạ bút' : 'Nhấc bút'}`;
+    } else if (cs.finished || cs.stoppedReason.startsWith('Dừng')) {
+      codeStatus.classList.toggle('error', cs.stoppedReason.includes('an toàn'));
+      codeStatus.textContent = cs.stoppedReason;
+    }
+  }
+
+  private exposeDebugHook(): void {
+    const w = window as unknown as Record<string, unknown>;
+    w.__jetbotDebug = {
+      getMode: () => this.mode,
+      switchMode: (m: AppMode) => this.switchMode(m),
+      getPose: () => ({ ...this.pose }),
+      setPose: (x: number, z: number, heading: number) => {
+        this.pose.x = x;
+        this.pose.z = z;
+        this.pose.heading = heading;
+        this.updateRobotTransform();
+        if (this.mode === 'apriltag') {
+          this.jetbot.root.updateMatrixWorld(true);
+          this.jetbot.fpvCameraAnchor.getWorldPosition(_fpvWorldPos);
+          this.jetbot.lidarOriginAnchor.getWorldPosition(_lidarOriginWorld);
+          this.mazeNavigator.updateSensors(
+            this.pose,
+            this.mazeScene,
+            _fpvWorldPos,
+            _lidarOriginWorld
+          );
+          this.updateAprilTagHudDom();
+        }
+      },
+      getAprilTagTelemetry: () => ({
+        tagState: {
+          seen: this.mazeNavigator.tagState.seen,
+          tag_id: this.mazeNavigator.tagState.tag_id,
+          x_m: this.mazeNavigator.tagState.x_m,
+          y_m: this.mazeNavigator.tagState.y_m,
+          z_m: this.mazeNavigator.tagState.z_m,
+        },
+        camera: this.mazeNavigator.lastCameraResult,
+        lidar: {
+          frontMinM: this.mazeNavigator.lastLidarResult.frontMinM,
+          obstacleStop: this.mazeNavigator.lastLidarResult.obstacleStop,
+        },
+        navigator: this.mazeNavigator.getStatus(),
+      }),
+      moveTag: (tagId: number, x: number, z: number, rotY?: number) => {
+        const board = this.mazeScene.tagBoards.find((b) => b.tagId === tagId);
+        if (!board) return false;
+        board.group.position.set(x, 0, z);
+        if (rotY !== undefined) board.group.rotation.y = rotY;
+        board.group.updateWorldMatrix(true, true);
+        return true;
+      },
+      addMazeObstacle: (x: number, z: number, kind: 'box' | 'cylinder' = 'box') =>
+        this.mazeScene.addPhysicalObstacle(x, z, kind).id,
+      resetMaze: () => {
+        this.mazeNavigator.stop();
+        this.codeExecutor.stop();
+        this.codeExecutor.clearTrail();
+        this.mazeScene.resetLayout();
+        this.resetPoseToMazeStart();
+      },
+      startMaze: (runs: 1 | 3 = 1) => this.startMazeRuns(runs),
+      runCode: (code: string) => {
+        const input = document.getElementById('bot-code-input') as HTMLTextAreaElement | null;
+        if (input) input.value = code;
+        return this.runBotCodeFromText(code);
+      },
+      getCodeStatus: () => this.codeExecutor.getStatus(),
+      getTrailStats: () => this.codeExecutor.trail.getStats(),
+      toggleFullHud: (hide?: boolean) => this.toggleFullHud(hide),
+      stepTicks: (count: number, dt = 0.04) => {
+        for (let i = 0; i < count; i++) {
+          this.stepActiveSimulation(dt);
+        }
+        if (this.mode === 'apriltag') {
+          this.updateAprilTagHudDom();
+          this.renderAprilTagFpvAndOverlay();
+        }
+        this.syncCodeStatusDom();
+      },
+    };
+  }
+
+  private stepActiveSimulation(dt: number): void {
+    const driveInput = this.readCombinedDriveInput();
+
+    if (this.mode === 'apriltag') {
+      this.jetbot.root.updateMatrixWorld(true);
+      this.jetbot.fpvCameraAnchor.getWorldPosition(_fpvWorldPos);
+      this.jetbot.lidarOriginAnchor.getWorldPosition(_lidarOriginWorld);
+
+      if (this.codeExecutor.running) {
+        this.mazeNavigator.updateSensors(
+          this.pose,
+          this.mazeScene,
+          _fpvWorldPos,
+          _lidarOriginWorld
+        );
+        this.pose = this.codeExecutor.step({
+          mode: 'apriltag',
+          pose: this.pose,
+          dt,
+          maze: this.mazeScene,
+          frontLidarDistM: this.mazeNavigator.lastLidarResult.frontMinM,
+        });
+        this.updateRobotTransform();
+      } else if (this.mazeNavigator.running) {
+        const res = this.mazeNavigator.step(
+          this.pose,
+          this.mazeScene,
+          dt,
+          _fpvWorldPos,
+          _lidarOriginWorld
+        );
+        this.pose = res.pose;
+        this.updateRobotTransform();
+      } else {
+        this.mazeNavigator.updateSensors(
+          this.pose,
+          this.mazeScene,
+          _fpvWorldPos,
+          _lidarOriginWorld
+        );
+        // Optional manual WASD driving in Mode 05 with LIDAR <= 0.50m forward stop & red-line clamp
+        if (Math.abs(driveInput.throttle) > 0.01 || Math.abs(driveInput.steering) > 0.01) {
+          let vMps = driveInput.throttle * 0.45;
+          if (vMps > 0 && this.mazeNavigator.lastLidarResult.obstacleStop) {
+            vMps = 0;
+          }
+          const omega = -driveInput.steering * 1.4;
+          const res = stepMazePose(this.pose, vMps, omega, dt, this.mazeScene);
+          this.pose = res.pose;
+          this.updateRobotTransform();
+        }
+      }
+      return;
+    }
+
+    if (
+      this.mode === 'simulator' ||
+      (this.mode === 'telemetry' && this.simulatedLoadActive)
+    ) {
+      const prevX = this.pose.x;
+      const prevZ = this.pose.z;
+
+      if (this.mode === 'simulator' && this.codeExecutor.running) {
+        // Cancel code execution if user grabs manual keyboard/gamepad controls
+        if (
+          Math.abs(driveInput.throttle) > 0.05 ||
+          Math.abs(driveInput.steering) > 0.05
+        ) {
+          this.codeExecutor.stop('Đã dừng (người dùng điều khiển tay)');
+        } else {
+          this.pose = this.codeExecutor.step({
+            mode: 'simulator',
+            pose: this.pose,
+            dt,
+            simulatorObstacles: this.obstacles,
+            simulatorUnitsPerMeter: 3.5,
+          });
+        }
+      } else {
+        const result = stepDifferentialDrive(
+          this.pose,
+          driveInput,
+          dt,
+          this.mode === 'simulator' ? this.obstacles : []
+        );
+        this.pose = result.pose;
+      }
+
+      if (this.mode === 'telemetry') {
+        // Keep robot stationary on pedestal during telemetry load test while spinning wheels
+        this.pose.x = 0;
+        this.pose.z = 0;
+        this.pose.heading = 0;
+      } else {
+        // Follow robot smoothly with OrbitControls target in Simulator mode
+        const dx = this.pose.x - prevX;
+        const dz = this.pose.z - prevZ;
+        this.controls.target.x += dx;
+        this.controls.target.z += dz;
+        this.camera.position.x += dx;
+        this.camera.position.z += dz;
+      }
+      this.updateRobotTransform();
+    }
+  }
+
   private updateHotspotScreenProjections(): void {
     if (this.mode !== 'showroom') return;
     const halfW = window.innerWidth / 2;
@@ -1487,37 +2167,8 @@ class JetBotWebApp {
       // Update Exploded View layer offsets smoothly
       this.updateExplodedGroups(dt);
 
-      // Step driving physics in Simulator or Telemetry load test
-      const driveInput = this.readCombinedDriveInput();
-      if (
-        this.mode === 'simulator' ||
-        (this.mode === 'telemetry' && this.simulatedLoadActive)
-      ) {
-        const prevX = this.pose.x;
-        const prevZ = this.pose.z;
-        const result = stepDifferentialDrive(
-          this.pose,
-          driveInput,
-          dt,
-          this.mode === 'simulator' ? this.obstacles : []
-        );
-        this.pose = result.pose;
-        if (this.mode === 'telemetry') {
-          // Keep robot stationary on pedestal during telemetry load test while spinning wheels
-          this.pose.x = 0;
-          this.pose.z = 0;
-          this.pose.heading = 0;
-        } else {
-          // Follow robot smoothly with OrbitControls target in Simulator mode
-          const dx = this.pose.x - prevX;
-          const dz = this.pose.z - prevZ;
-          this.controls.target.x += dx;
-          this.controls.target.z += dz;
-          this.camera.position.x += dx;
-          this.camera.position.z += dz;
-        }
-        this.updateRobotTransform();
-      }
+      // Step driving, AprilTag Maze, or Code Drawer physics
+      this.stepActiveSimulation(dt);
 
       if (this.mode === 'simulator') {
         if (this.lidarScanEnabled && this.powerOn) {
@@ -1526,6 +2177,13 @@ class JetBotWebApp {
         if (this.frameCounter % 2 === 0) {
           this.renderFpvCameraPiP();
           this.updateSimStatusBar();
+          this.syncCodeStatusDom();
+        }
+      } else if (this.mode === 'apriltag') {
+        if (this.frameCounter % 2 === 0) {
+          this.renderAprilTagFpvAndOverlay();
+          this.updateAprilTagHudDom();
+          this.syncCodeStatusDom();
         }
       }
 

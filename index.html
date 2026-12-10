@@ -58,21 +58,32 @@
         <button type="button" class="mode-tab" data-mode-btn="telemetry">
           <span class="tab-index">04</span> Telemetry &amp; Sơ đồ Đấu nối
         </button>
+        <button type="button" class="mode-tab" data-mode-btn="apriltag">
+          <span class="tab-index">05</span> Mê cung AprilTag
+        </button>
       </nav>
 
       <div class="header-actions">
         <label class="action-btn file-upload-label" title="Tải mô hình CAD thực tế (.GLB/.GLTF) thay thế mô hình Procedural">
           <input type="file" id="glb-file-input" accept=".glb,.gltf" class="sr-only" aria-label="Tải file 3D (.GLB/.GLTF)" />
-          <span>Tải file 3D (.GLB/.GLTF)</span>
+          <span>Tải 3D (.GLB)</span>
         </label>
         <button type="button" id="btn-reset-model" class="action-btn hidden" title="Khôi phục mô hình Procedural gốc">
-          Khôi phục Procedural
+          Khôi phục 3D
         </button>
         <button type="button" id="btn-photo-gallery" class="action-btn" aria-label="Ảnh thực tế linh kiện">
-          Ảnh thực tế (8)
+          Ảnh (8)
+        </button>
+        <button type="button" id="btn-toggle-full-hud" class="action-btn" title="Ẩn toàn bộ giao diện (Phím H)" aria-label="Ẩn giao diện">
+          Ẩn HUD
         </button>
       </div>
     </header>
+
+    <!-- Corner Restore Button visible only when full HUD is hidden -->
+    <button type="button" id="btn-show-hud-corner" class="hud-restore-btn hidden" aria-label="Hiện lại giao diện">
+      Hiện HUD [H]
+    </button>
 
     <!-- Mode 3 Picture-in-Picture Sensor Viewports (FPV Camera + 2D SLAM Radar) -->
     <aside id="sensor-pip-cluster" class="hud-panel hidden" aria-label="Cảm biến trực tiếp FPV và Lidar SLAM">
@@ -97,6 +108,67 @@
           <canvas id="lidar-radar-canvas" width="240" height="150"></canvas>
           <div class="fpv-telemetry-overlay" id="lidar-hud-text">Quét: 120 tia · Min: 1.2m</div>
         </div>
+      </div>
+    </aside>
+
+    <!-- Mode 5 Minimal Transparent HUD: Live AprilTag Camera + LIDAR + Maze Telemetry -->
+    <aside id="apriltag-hud-cluster" class="transparent-hud hidden" aria-label="Thông số Mê cung AprilTag">
+      <div class="at-hud-row">
+        <span class="at-hud-key">Mục tiêu</span>
+        <span class="at-hud-val accent" id="at-target-label">TAG 0</span>
+        <span class="at-hud-key">Lượt</span>
+        <span class="at-hud-val" id="at-run-label">1/3</span>
+      </div>
+      <div class="at-hud-row">
+        <span class="at-hud-key">Trạng thái</span>
+        <span class="at-hud-val" id="at-phase-label">Sẵn sàng</span>
+      </div>
+      <div class="at-hud-row">
+        <span class="at-hud-key">Camera</span>
+        <span class="at-hud-val ok" id="at-road-label">Đường trống</span>
+        <span class="at-hud-key">LIDAR</span>
+        <span class="at-hud-val" id="at-lidar-label">2.00 m</span>
+      </div>
+      <div class="at-hud-row">
+        <span class="at-hud-key">AprilTag</span>
+        <span class="at-hud-val mono" id="at-tag-pose-label">Chưa thấy tag</span>
+      </div>
+      <div class="at-fpv-box">
+        <canvas id="apriltag-fpv-canvas" width="224" height="168"></canvas>
+        <canvas id="apriltag-fpv-overlay" width="224" height="168"></canvas>
+      </div>
+      <div class="at-hud-foot" id="at-status-line">Kéo bảng Tag hoặc vật cản để kiểm thử</div>
+    </aside>
+
+    <!-- Shared Collapsible Transparent Code-to-Trajectory Drawer (Modes 03 & 05) -->
+    <aside id="code-drawer-panel" class="transparent-hud hidden" aria-label="Khung nhập Code vẽ quỹ đạo">
+      <div class="code-drawer-head">
+        <span class="code-drawer-title">VẼ QUỸ ĐẠO CODE</span>
+        <button type="button" id="btn-code-collapse" class="mini-ghost-btn" aria-label="Thu gọn khung code">−</button>
+      </div>
+      <div id="code-drawer-body" class="code-drawer-body">
+        <div class="code-preset-btns">
+          <button type="button" id="btn-code-preset-square" class="mini-ghost-btn">Hình vuông</button>
+          <button type="button" id="btn-code-preset-triangle" class="mini-ghost-btn">Hình tam giác</button>
+        </div>
+        <textarea
+          id="bot-code-input"
+          class="code-textarea"
+          spellcheck="false"
+          aria-label="Mã lệnh vẽ quỹ đạo JetBot"
+        >clear()
+color("#76B900")
+pen_down()
+repeat(4) {
+  forward(0.8)
+  left(90)
+}</textarea>
+        <div class="code-action-row">
+          <button type="button" id="btn-code-run" class="mini-ghost-btn primary">Chạy code</button>
+          <button type="button" id="btn-code-stop" class="mini-ghost-btn">Dừng</button>
+          <button type="button" id="btn-code-clear" class="mini-ghost-btn">Xóa nét</button>
+        </div>
+        <div id="bot-code-status" class="code-status-line">Sẵn sàng · forward, left, right, repeat, square, triangle</div>
       </div>
     </aside>
 
@@ -403,6 +475,35 @@
               <button type="button" id="btn-tele-View3d" class="ctrl-pill">
                 Quay lại Khám phá Mô hình 3D
               </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Mode 5 Controls: Minimal Transparent AprilTag Maze Bar -->
+        <div id="dock-mode-apriltag" class="dock-section hidden">
+          <div class="sim-toolbar">
+            <div class="sim-controls-left">
+              <button type="button" id="btn-maze-run-1" class="ctrl-pill primary">
+                Chạy 1 lượt
+              </button>
+              <button type="button" id="btn-maze-run-3" class="ctrl-pill primary">
+                Chạy 3 lượt (1/3→3/3)
+              </button>
+              <button type="button" id="btn-maze-stop" class="ctrl-pill">
+                Dừng
+              </button>
+              <button type="button" id="btn-maze-add-obs" class="ctrl-pill">
+                + Vật cản
+              </button>
+              <button type="button" id="btn-maze-reset" class="ctrl-pill">
+                Đặt lại phòng
+              </button>
+              <button type="button" id="btn-maze-hide-hud" class="ctrl-pill">
+                Ẩn HUD [H]
+              </button>
+            </div>
+            <div class="sim-readout" id="maze-dock-summary">
+              TAG 0→1→2→3 · Va chạm: 0 · Vạch đỏ: 0 · Kéo Tag/Vật cản · Q/E xoay Tag
             </div>
           </div>
         </div>
