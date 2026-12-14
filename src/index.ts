@@ -756,6 +756,9 @@ class JetBotWebApp {
   }
 
   private resetPoseToMazeStart(): void {
+    this.heldKeys.clear();
+    this.virtualDrive.throttle = 0;
+    this.virtualDrive.steering = 0;
     this.pose = {
       x: MAZE_START_POSE.x,
       z: MAZE_START_POSE.z,

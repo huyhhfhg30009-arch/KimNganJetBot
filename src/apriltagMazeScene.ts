@@ -21,7 +21,7 @@ export const TAG_CENTER_Y_M = 0.115; // Aligned with JetBot CSI IMX219 lens heig
 export const MAZE_START_POSE = {
   x: 0.0,
   z: -0.35,
-  heading: -0.32, // Slightly angled right so scanning LEFT sweeps across TAG 0 cleanly
+  heading: 0, // Face TAG 0 along the +Z centerline.
 };
 
 export interface AprilTagBoard {

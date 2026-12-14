@@ -25,6 +25,9 @@ export const CAMERA_OBSTACLE_THRESHOLD_M = 0.65;
 // Calibrated physical JetBot geometry at 1 unit = 1.00 m
 const WHEEL_RADIUS_M = 0.033;
 const TRACK_WIDTH_M = 0.195;
+const CAMERA_FORWARD_OFFSET_M = 0.095;
+const DOCK_LATERAL_TOLERANCE_M = 0.02;
+const DOCK_HEADING_TOLERANCE_RAD = THREE.MathUtils.degToRad(2);
 
 // Conversion from apriltag_jetbot.py normalized motor commands to physical velocities
 // turn 0.06 -> ~1.08 rad/s (smooth scan); approach_turn 0.04 -> ~0.72 rad/s;
@@ -156,6 +159,9 @@ export interface DetectedTagSample {
   xM: number;
   yM: number;
   zM: number;
+  worldX: number;
+  worldZ: number;
+  normalHeading: number;
   areaPx: number;
   corners: Array<[number, number]>;
 }
@@ -243,12 +249,11 @@ export function getCameraWorldPositionFromPose(
   pose: RobotPose,
   out = new THREE.Vector3()
 ): THREE.Vector3 {
-  const camOffsetFwd = 0.095;
   const camHeightM = 0.088;
   out.set(
-    pose.x + Math.sin(pose.heading) * camOffsetFwd,
+    pose.x + Math.sin(pose.heading) * CAMERA_FORWARD_OFFSET_M,
     camHeightM,
-    pose.z + Math.cos(pose.heading) * camOffsetFwd
+    pose.z + Math.cos(pose.heading) * CAMERA_FORWARD_OFFSET_M
   );
   return out;
 }
@@ -398,6 +403,9 @@ export function senseVirtualCamera(
       xM: Number(xM.toFixed(4)),
       yM: Number(yM.toFixed(4)),
       zM: Number(zM.toFixed(4)),
+      worldX: _tagCenter.x,
+      worldZ: _tagCenter.z,
+      normalHeading: Math.atan2(_tagNormal.x, _tagNormal.z),
       areaPx,
       corners: projectedCorners,
     });
@@ -446,6 +454,64 @@ export function senseVirtualCamera(
     roadStatus,
     obstacleDistM: Number(obstacleDistM.toFixed(3)),
   };
+}
+
+function headingDifference(target: number, current: number): number {
+  return THREE.MathUtils.euclideanModulo(target - current + Math.PI, 2 * Math.PI) - Math.PI;
+}
+
+function planTagApproach(
+  pose: RobotPose,
+  tag: DetectedTagSample,
+  wp: AprilTagWaypoint,
+  backingUp: boolean,
+  cameraPosition?: THREE.Vector3
+): { arrived: boolean; forwardCmd: number; turnCmd: number; backingUp: boolean } {
+  const goalHeading = tag.normalHeading + Math.PI;
+  const dx = tag.worldX - pose.x;
+  const dz = tag.worldZ - pose.z;
+  const lateralError = dx * Math.cos(goalHeading) - dz * Math.sin(goalHeading);
+  const depth = dx * Math.sin(goalHeading) + dz * Math.cos(goalHeading);
+  const cameraOffset = cameraPosition
+    ? (cameraPosition.x - pose.x) * Math.sin(pose.heading) +
+      (cameraPosition.z - pose.z) * Math.cos(pose.heading)
+    : CAMERA_FORWARD_OFFSET_M;
+  const remainingDepth = depth - wp.desiredZM - cameraOffset;
+  const rangeTolerance = Math.min(wp.stopTolerance, 0.02);
+  const centered = Math.abs(lateralError) <= Math.min(wp.centerMargin, DOCK_LATERAL_TOLERANCE_M);
+  const atRange = Math.abs(remainingDepth) <= rangeTolerance;
+  const aligned = Math.abs(headingDifference(goalHeading, pose.heading)) <= DOCK_HEADING_TOLERANCE_RAD;
+  if (centered && atRange && aligned) {
+    return { arrived: true, forwardCmd: 0, turnCmd: 0, backingUp: false };
+  }
+
+  // Steer towards a point on the tag's normal line, keeping the face in view.
+  // Give a close, off-center approach room for a second pass before moving forward again.
+  const reapproach = !centered && remainingDepth < (backingUp ? 0.21 : 0.045);
+  const bearing = Math.atan2(dx, dz);
+  const lookahead = Math.max(0.08, remainingDepth * 0.44);
+  const steerToCenter = Math.atan2(lateralError, lookahead);
+  const desiredHeading = goalHeading + (reapproach ? -steerToCenter : steerToCenter);
+  const maxOffBearing = 0.31;
+  const trackHeading = atRange && centered
+    ? goalHeading
+    : bearing + THREE.MathUtils.clamp(headingDifference(desiredHeading, bearing), -maxOffBearing, maxOffBearing);
+  const turnError = headingDifference(trackHeading, pose.heading);
+  const turnCmd = THREE.MathUtils.clamp(
+    (4 * turnError) / TURN_SPEED_TO_RADPS,
+    -wp.approachTurnSpeed,
+    wp.approachTurnSpeed
+  );
+
+  let forwardCmd = 0;
+  if (Math.abs(turnError) < 0.22 && !(atRange && centered)) {
+    forwardCmd = THREE.MathUtils.clamp(
+      reapproach ? -wp.forwardSpeed * 0.45 : (2.0 * remainingDepth) / FORWARD_SPEED_TO_MPS,
+      -wp.forwardSpeed * 0.5,
+      wp.forwardSpeed
+    );
+  }
+  return { arrived: false, forwardCmd, turnCmd, backingUp: reapproach };
 }
 
 /**
@@ -620,6 +686,7 @@ export class AprilTagNavigator {
   private scanElapsedSec = 0;
   private obstacleStopTimer = 0;
   private nextRunPendingReset = false;
+  private backingUpToAlign = false;
 
   public startRun(totalRuns: 1 | 3 = 1): void {
     this.totalRuns = totalRuns;
@@ -658,6 +725,7 @@ export class AprilTagNavigator {
     this.lostTagTimer = 0;
     if (next === 'SCAN') {
       this.scanElapsedSec = 0;
+      this.backingUpToAlign = false;
     }
     if (next === 'OBSTACLE_STOP') {
       this.obstacleStopTimer = 0;
@@ -724,14 +792,7 @@ export class AprilTagNavigator {
     let turnCmd = 0;
     let resetToStart = false;
 
-    // Check if the target tag is currently seen (prefer matching tag among visible tags if primary matches or visible)
-    const targetDetected =
-      this.tagState.seen && this.tagState.tag_id === wp.tagId
-        ? {
-            xM: this.tagState.x_m,
-            zM: this.tagState.z_m,
-          }
-        : null;
+    const targetDetected = this.lastCameraResult.visibleTags.find(tag => tag.tagId === wp.tagId);
 
     if (this.phase === 'SCAN') {
       this.scanElapsedSec += clampedDt;
@@ -784,52 +845,26 @@ export class AprilTagNavigator {
         }
       } else {
         this.lostTagTimer = 0;
-        const { xM, zM } = targetDetected;
-        const distErr = zM - wp.desiredZM;
-
-        // 1. Arrival check (exact apriltag_jetbot.py criteria)
-        if (
-          Math.abs(distErr) <= wp.stopTolerance &&
-          Math.abs(xM) <= wp.centerMargin
-        ) {
-          forwardCmd = 0;
-          turnCmd = 0;
+        const approach = planTagApproach(pose, targetDetected, wp, this.backingUpToAlign, explicitCamPos);
+        this.backingUpToAlign = approach.backingUp;
+        if (approach.arrived) {
           this.completedTagsInRun++;
-          this.statusMessage = `Đạt TAG ${wp.tagId} (z=${zM.toFixed(2)}m)`;
+          this.statusMessage = `Đạt TAG ${wp.tagId} (z=${targetDetected.zM.toFixed(2)}m)`;
           this.enterPhase('PAUSE_BETWEEN');
-        } else if (Math.abs(xM) > wp.centerMargin) {
-          // 2. Center horizontally first (exact approach_turn = 0.04)
-          // xM > 0 means tag is to robot's RIGHT -> turn right (negative omega)
-          // xM < 0 means tag is to robot's LEFT -> turn left (positive omega)
-          turnCmd =
-            xM > 0 ? -wp.approachTurnSpeed : wp.approachTurnSpeed;
-          this.statusMessage = `Căn giữa TAG ${wp.tagId} (x=${xM.toFixed(2)}m)`;
-        } else if (distErr > wp.stopTolerance) {
-          // 3. Drive forward at exact forward_speed (0.20 or 0.15 for TAG 3)
-          // Check lookahead red-line guard so bot never crosses red tape
-          const lookaheadDist = 0.14;
-          const nextX = pose.x + Math.sin(pose.heading) * lookaheadDist;
-          const nextZ = pose.z + Math.cos(pose.heading) * lookaheadDist;
-          if (maze.isOutsideRedLine(nextX, nextZ, 0.02)) {
-            forwardCmd = 0;
-            turnCmd = wp.direction === 'left' ? wp.approachTurnSpeed : -wp.approachTurnSpeed;
-            this.statusMessage = 'Chặn tiến: sát vạch đỏ';
-          } else {
-            forwardCmd = wp.forwardSpeed;
-            this.statusMessage = `Tiến tới TAG ${wp.tagId} (z=${zM.toFixed(2)}m)`;
-          }
         } else {
-          // 4. Too close -> back up slowly (-forward_speed * 0.5)
-          const lookaheadDist = 0.14;
-          const backX = pose.x - Math.sin(pose.heading) * lookaheadDist;
-          const backZ = pose.z - Math.cos(pose.heading) * lookaheadDist;
-          if (maze.isOutsideRedLine(backX, backZ, 0.02)) {
-            forwardCmd = 0;
-            this.completedTagsInRun++;
-            this.enterPhase('PAUSE_BETWEEN');
-          } else {
-            forwardCmd = -wp.forwardSpeed * 0.5;
-            this.statusMessage = `Lùi chỉnh cự ly TAG ${wp.tagId}`;
+          forwardCmd = approach.forwardCmd;
+          turnCmd = approach.turnCmd;
+          this.statusMessage = forwardCmd < 0
+            ? `Lùi chỉnh vị trí TAG ${wp.tagId}`
+            : `Căn giữa TAG ${wp.tagId} (z=${targetDetected.zM.toFixed(2)}m)`;
+          if (forwardCmd !== 0) {
+            const lookahead = Math.sign(forwardCmd) * 0.14;
+            const nextX = pose.x + Math.sin(pose.heading) * lookahead;
+            const nextZ = pose.z + Math.cos(pose.heading) * lookahead;
+            if (maze.isOutsideRedLine(nextX, nextZ, 0.02)) {
+              forwardCmd = 0;
+              this.statusMessage = 'Dừng chỉnh hướng: sát vạch đỏ';
+            }
           }
         }
       }

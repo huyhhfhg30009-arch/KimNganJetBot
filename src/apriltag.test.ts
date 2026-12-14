@@ -160,10 +160,12 @@ test('RPLIDAR A1 at 0.40 m obstacle reports <= 0.10 m error and triggers safety 
   maze.dispose();
 });
 
-test('Autonomous AprilTagNavigator completes 3 consecutive maze runs (TAG 0->1->2->3) with 0 collisions and 0 red-line crossings', () => {
+test('Autonomous AprilTagNavigator centers on all four tags in 3 runs without hitting obstacles or red lines', () => {
   const maze = buildAprilTagMazeScene(1, false);
   const nav = new AprilTagNavigator();
   let pose = makePose(MAZE_START_POSE.x, MAZE_START_POSE.z, MAZE_START_POSE.heading);
+  assert.equal(pose.x, maze.tagBoards[0].defaultPos[0]);
+  assert.equal(pose.heading, 0);
 
   nav.startRun(3);
   const dt = 0.04;
@@ -171,8 +173,24 @@ test('Autonomous AprilTagNavigator completes 3 consecutive maze runs (TAG 0->1->
   const maxSteps = 5000;
 
   while (nav.running && steps < maxSteps) {
+    const completedBefore = nav.completedTagsInRun;
     const res = nav.step(pose, maze, dt);
     pose = res.pose;
+    if (nav.completedTagsInRun > completedBefore) {
+      const board = maze.tagBoards[nav.targetTagIndex];
+      const heading = board.defaultRotY + Math.PI;
+      const yawError = Math.atan2(Math.sin(pose.heading - heading), Math.cos(pose.heading - heading));
+      const lateralError = (pose.x - board.defaultPos[0]) * Math.cos(heading) -
+        (pose.z - board.defaultPos[1]) * Math.sin(heading);
+      const tag = nav.lastCameraResult.visibleTags.find(tag => tag.tagId === board.tagId)!;
+      const expectedDistance = APRILTAG_TABLE[nav.targetTagIndex].desiredZM;
+      assert.ok(Math.abs(yawError) <= Math.PI / 90, `TAG ${board.tagId} yaw: ${yawError}`);
+      assert.ok(Math.abs(lateralError) <= 0.02, `TAG ${board.tagId} lateral error: ${lateralError}`);
+      assert.ok(Math.abs(tag.zM - expectedDistance) < 0.023, `TAG ${board.tagId} distance: ${tag.zM}`);
+    }
+    if (res.resetToStart) {
+      assert.deepEqual({ x: pose.x, z: pose.z, heading: pose.heading }, MAZE_START_POSE);
+    }
     steps++;
   }
 
