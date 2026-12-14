@@ -1409,9 +1409,10 @@ body {
 
 body[data-mode='apriltag'] #top-nav-bar,
 body[data-mode='apriltag'] #bottom-dock,
-body[data-mode='apriltag'] .dock-collapse-handle {
-  background: rgba(9, 12, 16, 0.46);
-  border-color: rgba(226, 232, 240, 0.24);
+body[data-mode='apriltag'] .dock-collapse-handle,
+body[data-mode='apriltag'] .transparent-hud {
+  background: rgba(12, 19, 25, 0.84);
+  border-color: rgba(145, 168, 182, 0.32);
   box-shadow: none;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.75);
 }
@@ -1432,9 +1433,15 @@ body[data-mode='apriltag'] .action-btn {
   color: #f8fafc;
 }
 
-body[data-mode='apriltag'] .ctrl-pill.primary {
-  background: rgba(118, 185, 0, 0.32);
-  border-color: rgba(118, 185, 0, 0.85);
+body[data-mode='apriltag'] .ctrl-pill.primary,
+body[data-mode='apriltag'] .code-action-row .primary {
+  background: rgba(222, 167, 61, 0.22);
+  border-color: rgba(234, 176, 68, 0.74);
+}
+
+body[data-mode='apriltag'] .at-hud-val.accent,
+body[data-mode='apriltag'] .code-drawer-title {
+  color: #f7ce73;
 }
 
 /* Mode 05 Left Compact Telemetry & Live AprilTag Camera */

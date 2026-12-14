@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Raycaster, Vector3 } from 'three';
 import type { RobotPose } from './kinematics';
 import {
   buildAprilTagMazeScene,
@@ -58,6 +59,27 @@ test('APRILTAG_TABLE matches exact apriltag_jetbot.py parameters for TAG 0..3', 
       [3, 'left', 0.06, 0.04, 0.15, 0.3, 0.04, 0.08, 0.0],
     ]
   );
+});
+
+test('Industrial artwork preserves the metric arena, solid sensor targets and draggable obstacles', () => {
+  const maze = buildAprilTagMazeScene(1, false);
+  maze.root.updateMatrixWorld(true);
+  const ray = new Raycaster(new Vector3(-1.48, 0.15, 0), new Vector3(0, 0, 1));
+  for (const targets of [maze.getLidarTargets(), maze.getOccluders()]) {
+    const [hit] = ray.intersectObjects(targets, false);
+    assert.equal(hit.object.name, 'maze_inner_wall');
+    assert.ok(Math.abs(hit.distance - 1.35) < 1e-6);
+  }
+  assert.deepEqual(maze.clampInsideRedLine(2, 0), { x: 1.69, z: 0, hitRedLine: true });
+  assert.equal(maze.getDraggables().length, 6);
+  const obstacle = maze.addPhysicalObstacle(0.1, 0.4, 'box');
+  assert.deepEqual([obstacle.width, obstacle.height, obstacle.depth], [0.26, 0.28, 0.26]);
+  obstacle.mesh.position.set(0, obstacle.height / 2, 0.1);
+  assert.ok(maze.resolveObstacleCollisions(0, 0).collided);
+  maze.resetLayout();
+  assert.equal(maze.getDraggables().length, 6);
+  assert.deepEqual(maze.obstacles.map(({ x, z }) => [x, z]), [[-1.32, -1.28], [1.3, 1.28]]);
+  maze.dispose();
 });
 
 test('AprilTag recognition at 0.80 m detects ID 0..3 with |z_m - 0.80| <= 0.10 m and rejects back-face / occlusion', () => {

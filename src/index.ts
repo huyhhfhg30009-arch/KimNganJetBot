@@ -1334,12 +1334,12 @@ class JetBotWebApp {
       this.mazeScene.root.visible = true;
       this.jetbot.root.scale.setScalar(0.1);
       this.contactShadow.scale.setScalar(0.1);
-      this.scene.background = new THREE.Color(0x1b2028);
+      this.scene.background = new THREE.Color(0x101820);
       this.scene.fog = null;
       this.controls.minDistance = 0.45;
       this.controls.maxDistance = 10;
       this.resetPoseToMazeStart();
-      this.flyCameraTo([0, 3.65, -3.55], [0, 0.1, 0.05]);
+      this.flyCameraTo([0, 5.15, -4.65], [0, 0.12, 0.04]);
       this.updateAprilTagHudDom();
     }
   }

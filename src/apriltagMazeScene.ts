@@ -3,6 +3,7 @@ import {
   createAprilTagTexture,
   createTagLabelTexture,
 } from './apriltagTextures';
+import { createIndustrialFloorTexture, createMazeVisuals } from './apriltagMazeVisuals';
 
 /**
  * Physical room & maze constants (1 Three.js unit = 1.00 m exact).
@@ -83,60 +84,6 @@ export interface AprilTagMazeSceneHandles {
 }
 
 /**
- * Generates a realistic matte concrete lab floor texture with crisp 0.50 m metric grid lines.
- */
-function createLabFloorTexture(maxAnisotropy = 4): THREE.Texture {
-  if (typeof document === 'undefined') {
-    const tex = new THREE.DataTexture(new Uint8Array([207, 213, 220, 255]), 1, 1);
-    tex.needsUpdate = true;
-    return tex;
-  }
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
-  const ctx = canvas.getContext('2d')!;
-
-  // Matte light concrete base
-  ctx.fillStyle = '#cfd5dc';
-  ctx.fillRect(0, 0, 512, 512);
-
-  // Subtle realistic surface grain
-  for (let i = 0; i < 3600; i++) {
-    const shade = 196 + Math.floor(Math.random() * 24);
-    ctx.fillStyle = `rgb(${shade},${shade + 2},${shade + 5})`;
-    ctx.fillRect(
-      Math.floor(Math.random() * 512),
-      Math.floor(Math.random() * 512),
-      2,
-      2
-    );
-  }
-
-  // Thin 0.50 m tile seam lines (repeated 8x8 over 4.0m x 4.0m => 1 tile = 0.50 m)
-  ctx.strokeStyle = 'rgba(71, 85, 105, 0.38)';
-  ctx.lineWidth = 3;
-  ctx.strokeRect(1.5, 1.5, 509, 509);
-
-  // Subtle 0.25 m quarter hairlines
-  ctx.strokeStyle = 'rgba(100, 116, 139, 0.14)';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(256, 0);
-  ctx.lineTo(256, 512);
-  ctx.moveTo(0, 256);
-  ctx.lineTo(512, 256);
-  ctx.stroke();
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(ROOM_SIZE_M / 0.5, ROOM_SIZE_M / 0.5);
-  tex.anisotropy = maxAnisotropy;
-  return tex;
-}
-
-/**
  * Generates a realistic matte corrugated cardboard / lab crate texture for physical obstacles.
  */
 function createCrateTexture(): THREE.Texture {
@@ -174,9 +121,9 @@ function createCrateTexture(): THREE.Texture {
 
 /**
  * Builds the realistic 4.0 m x 4.0 m AprilTag Maze room with:
- * - Metric matte concrete floor (0.50 m grid)
- * - 0.60 m matte perimeter walls + subtle realistic corner baffles
- * - High-contrast red boundary lines (#dc2626) strictly enforced for safety
+ * - Industrial concrete floor (0.50 m grid)
+ * - 0.60 m perimeter walls and corner barriers
+ * - Lit red boundary markings
  * - 4 draggable official tag36h11 AprilTag signboards (ID 0..3, 0.15 m x 0.15 m)
  * - Draggable realistic physical obstacles (cardboard crate & lab cylinder)
  */
@@ -193,17 +140,19 @@ export function buildAprilTagMazeScene(
   const tagBoards: AprilTagBoard[] = [];
   const redZones: RedZoneBox[] = [];
   const disposables: Array<{ dispose: () => void }> = [];
+  const visual = createMazeVisuals(root, disposables, maxAnisotropy, castShadows);
 
-  // 1. Matte Concrete Lab Floor (4.00 m x 4.00 m)
-  const floorTex = createLabFloorTexture(maxAnisotropy);
+  // 1. Industrial Concrete Floor (4.00 m x 4.00 m)
+  const floorTex = createIndustrialFloorTexture(ROOM_SIZE_M / 0.5, maxAnisotropy);
   disposables.push(floorTex);
   const floorGeo = new THREE.PlaneGeometry(ROOM_SIZE_M, ROOM_SIZE_M).rotateX(
     -Math.PI / 2
   );
   const floorMat = new THREE.MeshStandardMaterial({
     map: floorTex,
-    roughness: 0.9,
-    metalness: 0.05,
+    color: 0xa9b5be,
+    roughness: 0.67,
+    metalness: 0.14,
   });
   disposables.push(floorGeo, floorMat);
   const floorMesh = new THREE.Mesh(floorGeo, floorMat);
@@ -215,21 +164,23 @@ export function buildAprilTagMazeScene(
   // Subtle dark outer skirt outside the 4m x 4m room so the room sits solidly
   const skirtGeo = new THREE.PlaneGeometry(18, 18).rotateX(-Math.PI / 2);
   const skirtMat = new THREE.MeshStandardMaterial({
-    color: 0x1e242c,
-    roughness: 0.95,
+    color: 0x63707c,
+    map: floorTex,
+    roughness: 0.83,
     metalness: 0.05,
   });
   disposables.push(skirtGeo, skirtMat);
   const skirtMesh = new THREE.Mesh(skirtGeo, skirtMat);
   skirtMesh.position.y = -0.008;
   root.add(skirtMesh);
+  visual.addServiceApron(ROOM_SIZE_M, WALL_THICKNESS_M);
 
   // Start pad subtle floor marking (clean realistic gray/white taped square at START)
   const startMarkGeo = new THREE.RingGeometry(0.11, 0.125, 32).rotateX(
     -Math.PI / 2
   );
   const startMarkMat = new THREE.MeshBasicMaterial({
-    color: 0x334155,
+    color: 0xa78b50,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
@@ -239,27 +190,24 @@ export function buildAprilTagMazeScene(
   startMark.position.set(MAZE_START_POSE.x, 0.002, MAZE_START_POSE.z);
   root.add(startMark);
 
-  // 2. Neutral Realistic Perimeter Walls (Height 0.60 m)
+  // 2. Industrial Perimeter Walls (Height 0.60 m)
   const wallMat = new THREE.MeshStandardMaterial({
-    color: 0x9aa4b2,
-    roughness: 0.88,
-    metalness: 0.06,
+    color: 0x37434e,
+    roughness: 0.68,
+    metalness: 0.3,
   });
-  const baseboardMat = new THREE.MeshStandardMaterial({
-    color: 0x475569,
-    roughness: 0.78,
-    metalness: 0.12,
-  });
-  disposables.push(wallMat, baseboardMat);
+  // The solid sensor volumes retain the original size even where the artwork is mesh fencing.
+  const sensorVolumeMat = new THREE.MeshBasicMaterial({ visible: false });
+  disposables.push(wallMat, sensorVolumeMat);
 
-  const perimeterSpecs: Array<[number, number, number, number]> = [
-    [0, ROOM_HALF_M + WALL_THICKNESS_M / 2, ROOM_SIZE_M + WALL_THICKNESS_M * 2, WALL_THICKNESS_M], // North (+Z)
-    [0, -ROOM_HALF_M - WALL_THICKNESS_M / 2, ROOM_SIZE_M + WALL_THICKNESS_M * 2, WALL_THICKNESS_M], // South (-Z)
-    [ROOM_HALF_M + WALL_THICKNESS_M / 2, 0, WALL_THICKNESS_M, ROOM_SIZE_M], // Left (+X)
-    [-ROOM_HALF_M - WALL_THICKNESS_M / 2, 0, WALL_THICKNESS_M, ROOM_SIZE_M], // Right (-X)
+  const perimeterSpecs: Array<[number, number, number, number, number]> = [
+    [0, ROOM_HALF_M + WALL_THICKNESS_M / 2, ROOM_SIZE_M + WALL_THICKNESS_M * 2, WALL_THICKNESS_M, Math.PI],
+    [0, -ROOM_HALF_M - WALL_THICKNESS_M / 2, ROOM_SIZE_M + WALL_THICKNESS_M * 2, WALL_THICKNESS_M, 0],
+    [ROOM_HALF_M + WALL_THICKNESS_M / 2, 0, WALL_THICKNESS_M, ROOM_SIZE_M, -Math.PI / 2],
+    [-ROOM_HALF_M - WALL_THICKNESS_M / 2, 0, WALL_THICKNESS_M, ROOM_SIZE_M, Math.PI / 2],
   ];
 
-  for (const [wx, wz, ww, wd] of perimeterSpecs) {
+  for (const [wx, wz, ww, wd, rotation] of perimeterSpecs) {
     const geo = new THREE.BoxGeometry(ww, WALL_HEIGHT_M, wd);
     disposables.push(geo);
     const mesh = new THREE.Mesh(geo, wallMat);
@@ -270,12 +218,7 @@ export function buildAprilTagMazeScene(
     root.add(mesh);
     wallMeshes.push(mesh);
 
-    // Low baseboard trim
-    const trimGeo = new THREE.BoxGeometry(ww + 0.004, 0.045, wd + 0.004);
-    disposables.push(trimGeo);
-    const trim = new THREE.Mesh(trimGeo, baseboardMat);
-    trim.position.set(wx, 0.0225, wz);
-    root.add(trim);
+    visual.addWall(wx, wz, Math.max(ww, wd), WALL_HEIGHT_M, WALL_THICKNESS_M, rotation, wz > 0);
   }
 
   // Two short, realistic corner maze partitions (do not block START->0->1->2->3 corridor)
@@ -289,24 +232,16 @@ export function buildAprilTagMazeScene(
     { x: 1.48, z: -1.38, w: 0.9, d: 0.06 }, // Bottom-left guide wall
   ];
 
-  const redLineMat = new THREE.MeshBasicMaterial({
-    color: 0xdc2626,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
-  });
-  disposables.push(redLineMat);
-
   for (const iw of innerWallSpecs) {
-    const geo = new THREE.BoxGeometry(iw.w, WALL_HEIGHT_M * 0.72, iw.d);
+    const height = WALL_HEIGHT_M * 0.72;
+    const geo = new THREE.BoxGeometry(iw.w, height, iw.d);
     disposables.push(geo);
-    const wall = new THREE.Mesh(geo, wallMat);
-    wall.position.set(iw.x, (WALL_HEIGHT_M * 0.72) / 2, iw.z);
-    wall.castShadow = castShadows;
-    wall.receiveShadow = true;
+    const wall = new THREE.Mesh(geo, sensorVolumeMat);
+    wall.position.set(iw.x, height / 2, iw.z);
     wall.name = 'maze_inner_wall';
     root.add(wall);
     wallMeshes.push(wall);
+    visual.addFence(iw.x, iw.z, iw.w, height, iw.d);
 
     // Red safety perimeter strip around inner wall
     const pad = 0.08;
@@ -326,15 +261,11 @@ export function buildAprilTagMazeScene(
       [maxX, iw.z, lineW, stripD],
     ];
     for (const [px, pz, pw, pd] of parts) {
-      const sGeo = new THREE.PlaneGeometry(pw, pd).rotateX(-Math.PI / 2);
-      disposables.push(sGeo);
-      const sMesh = new THREE.Mesh(sGeo, redLineMat);
-      sMesh.position.set(px, 0.0025, pz);
-      root.add(sMesh);
+      visual.addRedStrip(px, pz, pw, pd, 'red_fence_line');
     }
   }
 
-  // 3. Perimeter Red Safety Boundary Line (#dc2626) at ±RED_LINE_HALF_M
+  // 3. Perimeter Red Safety Boundary Line at ±RED_LINE_HALF_M
   const redStripWidth = 0.032;
   const redLength = RED_LINE_HALF_M * 2 + redStripWidth;
   const redBorderSpecs: Array<[number, number, number, number]> = [
@@ -344,20 +275,11 @@ export function buildAprilTagMazeScene(
     [-RED_LINE_HALF_M, 0, redStripWidth, redLength],
   ];
   for (const [rx, rz, rw, rd] of redBorderSpecs) {
-    const rGeo = new THREE.PlaneGeometry(rw, rd).rotateX(-Math.PI / 2);
-    disposables.push(rGeo);
-    const rMesh = new THREE.Mesh(rGeo, redLineMat);
-    rMesh.position.set(rx, 0.0025, rz);
-    rMesh.name = 'red_boundary_line';
-    root.add(rMesh);
+    visual.addRedStrip(rx, rz, rw, rd, 'red_boundary_line');
   }
 
   // 4. Four Official tag36h11 AprilTag Signboards (0.15 m x 0.15 m, Draggable)
-  const standBaseMat = new THREE.MeshStandardMaterial({
-    color: 0x334155,
-    roughness: 0.6,
-    metalness: 0.45,
-  });
+  const standBaseMat = visual.yellow;
   const boardBackMat = new THREE.MeshStandardMaterial({
     color: 0xe2e8f0,
     roughness: 0.75,
@@ -368,7 +290,7 @@ export function buildAprilTagMazeScene(
     roughness: 0.65,
     metalness: 0.25,
   });
-  disposables.push(standBaseMat, boardBackMat, frameEdgeMat);
+  disposables.push(boardBackMat, frameEdgeMat);
 
   // Tag layout matching APRILTAG_TABLE:
   // TAG 0: Trên giữa (+Z), facing -Z (Math.PI)
@@ -401,6 +323,8 @@ export function buildAprilTagMazeScene(
     baseMesh.castShadow = castShadows;
     baseMesh.receiveShadow = true;
     group.add(baseMesh);
+    visual.addContactShade(group, 0.001, 0.26, 0.18);
+    visual.addFloorCorners(group, 0.0016, 0.11, 0.08);
 
     // Support post behind board
     const postGeo = new THREE.CylinderGeometry(0.008, 0.008, 0.14, 12);
@@ -476,13 +400,14 @@ export function buildAprilTagMazeScene(
   const crateTex = createCrateTexture();
   const crateMat = new THREE.MeshStandardMaterial({
     map: crateTex,
+    color: 0xbfa483,
     roughness: 0.86,
     metalness: 0.04,
   });
   const pylonMat = new THREE.MeshStandardMaterial({
-    color: 0x64748b,
-    roughness: 0.65,
-    metalness: 0.25,
+    color: 0x285f8f,
+    roughness: 0.48,
+    metalness: 0.32,
   });
   disposables.push(crateTex, crateMat, pylonMat);
 
@@ -508,18 +433,22 @@ export function buildAprilTagMazeScene(
       height = 0.3;
       const geo = new THREE.CylinderGeometry(radius, radius, height, 24);
       mesh = new THREE.Mesh(geo, pylonMat);
+      visual.addBarrelDetails(mesh, radius, height);
     } else {
       const geo = new THREE.BoxGeometry(width, height, depth);
-      mesh = new THREE.Mesh(geo, crateMat);
+      mesh = new THREE.Mesh(geo, sensorVolumeMat);
+      visual.addCrateDetails(mesh, crateMat, width, depth, height);
     }
 
     mesh.position.set(x, height / 2, z);
-    mesh.castShadow = castShadows;
+    mesh.castShadow = castShadows && kind === 'cylinder';
     mesh.receiveShadow = true;
     mesh.name = id;
     mesh.userData.dragType = 'obstacle';
     mesh.userData.obstacleId = id;
     mesh.userData.isDefault = isDefault;
+    visual.addContactShade(mesh, 0.001 - height / 2, width + 0.17, depth + 0.14);
+    visual.addFloorCorners(mesh, 0.0016 - height / 2, width / 2 + 0.032, depth / 2 + 0.032);
 
     root.add(mesh);
 
