@@ -41,6 +41,7 @@ import {
   parseBotCode,
   CODE_PRESET_SQUARE,
   CODE_PRESET_TRIANGLE,
+  CODE_PRESET_STAR,
 } from './botCodeDrawer';
 
 type AppMode = 'showroom' | 'assembly' | 'simulator' | 'telemetry' | 'apriltag';
@@ -708,6 +709,7 @@ class JetBotWebApp {
     // Shared Code-to-Trajectory Drawer (Modes 03 & 05)
     const codePanel = document.getElementById('code-drawer-panel')!;
     const codeInput = document.getElementById('bot-code-input') as HTMLTextAreaElement;
+    const codeError = document.getElementById('bot-code-error')!;
     const codeStatus = document.getElementById('bot-code-status')!;
     const collapseBtn = document.getElementById('btn-code-collapse')!;
 
@@ -716,21 +718,25 @@ class JetBotWebApp {
       collapseBtn.textContent = collapsed ? '+' : '−';
     });
 
-    document
-      .getElementById('btn-code-preset-square')
-      ?.addEventListener('click', () => {
-        codeInput.value = CODE_PRESET_SQUARE;
-        codeStatus.classList.remove('error');
-        codeStatus.textContent = 'Đã nạp mẫu Hình vuông (90°)';
-      });
+    const clearCodeError = () => {
+      codeError.hidden = true;
+      codeError.textContent = '';
+      codeInput.removeAttribute('aria-invalid');
+    };
+    codeInput.addEventListener('input', clearCodeError);
 
-    document
-      .getElementById('btn-code-preset-triangle')
-      ?.addEventListener('click', () => {
-        codeInput.value = CODE_PRESET_TRIANGLE;
+    for (const [id, source, label] of [
+      ['square', CODE_PRESET_SQUARE, 'Hình vuông'],
+      ['triangle', CODE_PRESET_TRIANGLE, 'Hình tam giác'],
+      ['star', CODE_PRESET_STAR, 'Ngôi sao'],
+    ]) {
+      document.getElementById(`btn-code-preset-${id}`)?.addEventListener('click', () => {
+        codeInput.value = source;
+        clearCodeError();
         codeStatus.classList.remove('error');
-        codeStatus.textContent = 'Đã nạp mẫu Hình tam giác (120°)';
+        codeStatus.textContent = `Đã nạp mẫu ${label}`;
       });
+    }
 
     document.getElementById('btn-code-run')?.addEventListener('click', () => {
       this.runBotCodeFromText(codeInput.value);
@@ -775,14 +781,22 @@ class JetBotWebApp {
 
   private runBotCodeFromText(source: string): { ok: boolean; error?: string } {
     const codeStatus = document.getElementById('bot-code-status');
+    const codeError = document.getElementById('bot-code-error');
+    const codeInput = document.getElementById('bot-code-input');
     const parsed = parseBotCode(source);
     if (!parsed.ok) {
-      if (codeStatus) {
-        codeStatus.classList.add('error');
-        codeStatus.textContent = parsed.error ?? 'Lỗi cú pháp';
+      if (codeError) {
+        codeError.hidden = false;
+        codeError.textContent = parsed.error ?? 'Lỗi cú pháp';
       }
+      codeInput?.setAttribute('aria-invalid', 'true');
       return { ok: false, error: parsed.error };
     }
+    if (codeError) {
+      codeError.hidden = true;
+      codeError.textContent = '';
+    }
+    codeInput?.removeAttribute('aria-invalid');
 
     const activeMode: 'simulator' | 'apriltag' =
       this.mode === 'apriltag' ? 'apriltag' : 'simulator';

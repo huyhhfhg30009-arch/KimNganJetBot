@@ -40,8 +40,37 @@ repeat(3) {
   left(120)
 }`;
 
+export const CODE_PRESET_STAR = `clear()
+color("#D94382")
+pen_down()
+repeat(5) {
+  forward(0.85)
+  left(144)
+}`;
+
 const MAX_EXPANDED_COMMANDS = 400;
 const MAX_REPEAT_COUNT = 50;
+const MAX_REPEAT_DEPTH = 16;
+
+function appendPolygon(out: BotCommand[], sides: number, sideLength: number): void {
+  out.push({ type: 'pen', down: true });
+  for (let i = 0; i < sides; i++) {
+    out.push({ type: 'move', distanceM: sideLength });
+    out.push({ type: 'turn', angleDeg: 360 / sides });
+  }
+}
+
+function appendArc(out: BotCommand[], radius: number, angleDeg: number): void {
+  // The half turns align each chord with the circle while preserving the end tangent.
+  const segments = Math.ceil(Math.abs(angleDeg) / 15);
+  const turn = angleDeg / segments;
+  const chord = 2 * radius * Math.sin(THREE.MathUtils.degToRad(Math.abs(turn) / 2));
+  out.push({ type: 'turn', angleDeg: turn / 2 });
+  for (let i = 0; i < segments; i++) {
+    out.push({ type: 'move', distanceM: chord });
+    out.push({ type: 'turn', angleDeg: i === segments - 1 ? turn / 2 : turn });
+  }
+}
 
 /**
  * Safe custom parser for JetBot floor-drawing commands (ZERO eval / new Function).
@@ -52,6 +81,7 @@ const MAX_REPEAT_COUNT = 50;
  * - right(deg) / phai(deg)
  * - square(m) / hinh_vuong(m)
  * - triangle(m) / hinh_tam_giac(m)
+ * - polygon(sides, m), circle(radius), arc(radius, deg)
  * - repeat(n) { ... }
  * - pen_down() / ha_but(), pen_up() / nhac_but()
  * - color("#hex") / mau("#hex")
@@ -125,14 +155,14 @@ export function parseBotCode(source: string): ParseResult {
     return { val: n };
   };
 
-  const parseBlock = (stopAtBrace: boolean): ParseResult => {
+  const parseBlock = (depth: number): ParseResult => {
     const out: BotCommand[] = [];
     while (pos < src.length) {
       skipWsAndComments();
       if (pos >= src.length) break;
 
       if (src[pos] === '}') {
-        if (stopAtBrace) {
+        if (depth > 0) {
           pos++; // consume '}'
           return { ok: true, commands: out };
         }
@@ -167,6 +197,14 @@ export function parseBotCode(source: string): ParseResult {
       const arg = argRes.text;
 
       if (name === 'repeat' || name === 'lap') {
+        if (depth >= MAX_REPEAT_DEPTH) {
+          return {
+            ok: false,
+            commands: [],
+            error: `repeat chỉ hỗ trợ tối đa ${MAX_REPEAT_DEPTH} khối lồng nhau (dòng ${cmdLine})`,
+            errorLine: cmdLine,
+          };
+        }
         const countRes = parsePositiveNumber(arg, nameRaw, cmdLine, MAX_REPEAT_COUNT);
         if (countRes.err || !Number.isInteger(countRes.val)) {
           return {
@@ -188,7 +226,7 @@ export function parseBotCode(source: string): ParseResult {
           };
         }
         pos++; // consume '{'
-        const inner = parseBlock(true);
+        const inner = parseBlock(depth + 1);
         if (!inner.ok) return inner;
         for (let r = 0; r < countRes.val; r++) {
           for (const c of inner.commands) {
@@ -219,22 +257,39 @@ export function parseBotCode(source: string): ParseResult {
         const n = parsePositiveNumber(arg, nameRaw, cmdLine, 720);
         if (n.err) return { ok: false, commands: [], error: n.err, errorLine: cmdLine };
         out.push({ type: 'turn', angleDeg: -n.val });
-      } else if (name === 'square' || name === 'hinh_vuong') {
+      } else if (['square', 'hinh_vuong', 'triangle', 'hinh_tam_giac'].includes(name)) {
         const n = parsePositiveNumber(arg, nameRaw, cmdLine, 5);
         if (n.err) return { ok: false, commands: [], error: n.err, errorLine: cmdLine };
-        out.push({ type: 'pen', down: true });
-        for (let i = 0; i < 4; i++) {
-          out.push({ type: 'move', distanceM: n.val });
-          out.push({ type: 'turn', angleDeg: 90 });
+        appendPolygon(out, name === 'square' || name === 'hinh_vuong' ? 4 : 3, n.val);
+      } else if (name === 'polygon') {
+        const [sideCount, length, ...extra] = arg.split(',');
+        const sides = Number(sideCount);
+        const size = parsePositiveNumber(length?.trim() ?? '', nameRaw, cmdLine, 5);
+        if (!Number.isInteger(sides) || sides < 3 || sides > 50 || size.err || extra.length) {
+          return {
+            ok: false,
+            commands: [],
+            error: `Dùng polygon(số_cạnh, độ_dài_cạnh) với 3–50 cạnh và độ dài trên 0 đến 5 m (dòng ${cmdLine})`,
+            errorLine: cmdLine,
+          };
         }
-      } else if (name === 'triangle' || name === 'hinh_tam_giac') {
-        const n = parsePositiveNumber(arg, nameRaw, cmdLine, 5);
-        if (n.err) return { ok: false, commands: [], error: n.err, errorLine: cmdLine };
-        out.push({ type: 'pen', down: true });
-        for (let i = 0; i < 3; i++) {
-          out.push({ type: 'move', distanceM: n.val });
-          out.push({ type: 'turn', angleDeg: 120 });
+        appendPolygon(out, sides, size.val);
+      } else if (name === 'circle' || name === 'arc') {
+        const args = arg.split(',');
+        const radius = parsePositiveNumber(args[0].trim(), nameRaw, cmdLine, 5);
+        const angle = name === 'circle' ? 360 : Number(args[1]);
+        if (args.length !== (name === 'circle' ? 1 : 2) ||
+            !Number.isFinite(angle) || angle === 0 || Math.abs(angle) > 360) {
+          return {
+            ok: false,
+            commands: [],
+            error: `Dùng circle(bán_kính) hoặc arc(bán_kính, góc), với góc khác 0 từ −360° đến 360° (dòng ${cmdLine})`,
+            errorLine: cmdLine,
+          };
         }
+        if (radius.err) return { ok: false, commands: [], error: radius.err, errorLine: cmdLine };
+        if (name === 'circle') out.push({ type: 'pen', down: true });
+        appendArc(out, radius.val, angle);
       } else if (name === 'pen_down' || name === 'ha_but') {
         out.push({ type: 'pen', down: true });
       } else if (name === 'pen_up' || name === 'nhac_but') {
@@ -242,7 +297,7 @@ export function parseBotCode(source: string): ParseResult {
       } else if (name === 'clear' || name === 'xoa') {
         out.push({ type: 'clear' });
       } else if (name === 'color' || name === 'mau') {
-        const match = arg.match(/^["'](#[0-9a-fA-F]{3,6})["']$/);
+        const match = arg.match(/^(["'])(#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?)\1$/);
         if (!match) {
           return {
             ok: false,
@@ -251,7 +306,7 @@ export function parseBotCode(source: string): ParseResult {
             errorLine: cmdLine,
           };
         }
-        out.push({ type: 'color', hex: match[1] });
+        out.push({ type: 'color', hex: match[2] });
       } else {
         return {
           ok: false,
@@ -271,7 +326,7 @@ export function parseBotCode(source: string): ParseResult {
       }
     }
 
-    if (stopAtBrace) {
+    if (depth > 0) {
       return {
         ok: false,
         commands: [],
@@ -283,7 +338,7 @@ export function parseBotCode(source: string): ParseResult {
     return { ok: true, commands: out };
   };
 
-  const parsed = parseBlock(false);
+  const parsed = parseBlock(0);
   if (!parsed.ok) return parsed;
   commands.push(...parsed.commands);
 
@@ -612,6 +667,7 @@ export class BotCodeExecutor {
     }
 
     const active = this.queue[this.stepIndex];
+    if (clampedDt <= 1e-5) return pose;
 
     if (active.type === 'move') {
       if (!this.activeCmdInitialized) {
@@ -709,7 +765,7 @@ export class BotCodeExecutor {
         }
       }
 
-      if (this.remainingMoveUnits <= 0.004 * unitsPerMeter) {
+      if (this.remainingMoveUnits <= 1e-7 * unitsPerMeter) {
         this.trail.recordPoint(pose.x, pose.z, true);
         this.activeCmdInitialized = false;
         this.stepIndex++;
@@ -745,7 +801,7 @@ export class BotCodeExecutor {
       }
 
       this.remainingTurnRad -= stepTurn;
-      if (this.remainingTurnRad <= 0.002) {
+      if (this.remainingTurnRad <= 1e-7) {
         this.activeCmdInitialized = false;
         this.stepIndex++;
       }

@@ -17,6 +17,7 @@ import {
   parseBotCode,
   BotCodeExecutor,
   CODE_PRESET_SQUARE,
+  CODE_PRESET_STAR,
   CODE_PRESET_TRIANGLE,
 } from './botCodeDrawer';
 
@@ -261,13 +262,35 @@ test('Safe BotCodeDrawer parser handles square/triangle presets, Vietnamese alia
   assert.equal(bad.errorLine, 2);
 });
 
-test('BotCodeExecutor drives square (90°) and triangle (120°) in real-time and draws continuous floor strokes in both Mode 03 and Mode 05', () => {
+test('JetBot parser accepts custom drawing commands and reports invalid arguments by line', () => {
+  const rectangle = parseBotCode('clear(); pen_down(); repeat(2) { forward(0.6); right(90); forward(0.3); right(90) }');
+  assert.equal(rectangle.ok, true);
+  assert.deepEqual(rectangle.commands.flatMap(c => c.type === 'move' ? [c.distanceM] : []), [0.6, 0.3, 0.6, 0.3]);
+
+  const arc = parseBotCode('pen_up(); arc(0.4, -90); pen_down()');
+  assert.equal(arc.ok, true);
+  assert.equal(arc.commands.filter(c => c.type === 'pen').length, 2);
+  assert.equal(arc.commands.reduce((sum, c) => c.type === 'turn' ? sum + c.angleDeg : sum, 0), -90);
+
+  for (const source of ['polygon(2, 0.4)', 'circle(0)', 'arc(0.4, 0)', 'arc(0.4, 90, 1)', 'color("#1234")']) {
+    const invalid = parseBotCode(`clear()\n${source}`);
+    assert.equal(invalid.ok, false, source);
+    assert.equal(invalid.errorLine, 2);
+    assert.deepEqual(invalid.commands, []);
+  }
+  assert.equal(parseBotCode('repeat(1) { '.repeat(17) + 'clear()' + ' }'.repeat(17)).ok, false);
+});
+
+test('BotCodeExecutor closes preset and custom shapes and draws floor strokes in modes 03 and 05', () => {
   const maze = buildAprilTagMazeScene(1, false);
 
   for (const mode of ['simulator', 'apriltag'] as const) {
-    for (const [label, code, expectedSides] of [
-      ['square', CODE_PRESET_SQUARE, 4],
-      ['triangle', CODE_PRESET_TRIANGLE, 3],
+    for (const [label, code, expectedLength] of [
+      ['square', CODE_PRESET_SQUARE, 3.2],
+      ['triangle', CODE_PRESET_TRIANGLE, 2.4],
+      ['star', CODE_PRESET_STAR, 4.25],
+      ['hexagon', 'polygon(6, 0.35)', 2.1],
+      ['circle', 'circle(0.4)', 2 * Math.PI * 0.4],
     ] as const) {
       const parsed = parseBotCode(code);
       assert.equal(parsed.ok, true);
@@ -293,10 +316,10 @@ test('BotCodeExecutor drives square (90°) and triangle (120°) in real-time and
       const stats = executor.trail.getStats();
       assert.equal(st.finished, true, `${mode} ${label} should finish cleanly`);
       assert.ok(stats.strokeCount >= 1, `${mode} ${label} must create floor trail stroke`);
-      assert.ok(stats.totalPoints >= expectedSides * 6, `${mode} ${label} must draw continuous vertices`);
+      assert.ok(stats.totalPoints >= 25, `${mode} ${label} must draw continuous vertices`);
 
       const unitScale = mode === 'apriltag' ? 1.0 : 3.5;
-      const expectedPerim = expectedSides * 0.8 * unitScale;
+      const expectedPerim = expectedLength * unitScale;
       assert.ok(
         Math.abs(stats.totalLengthUnits - expectedPerim) <= 0.12 * unitScale,
         `${mode} ${label} trail length=${stats.totalLengthUnits} should match perimeter ${expectedPerim}`

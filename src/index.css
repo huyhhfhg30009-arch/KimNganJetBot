@@ -1551,7 +1551,7 @@ body[data-mode='apriltag'] .ctrl-pill.primary {
 
 .code-preset-btns {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 6px;
 }
 
@@ -1625,6 +1625,22 @@ body[data-mode='apriltag'] .ctrl-pill.primary {
 
 .code-status-line.error {
   color: #fca5a5;
+}
+
+.code-help {
+  color: #e2e8f0;
+  font-size: 11px;
+  line-height: 1.45;
+  max-height: 24vh;
+  overflow-y: auto;
+}
+
+.code-help summary {
+  cursor: pointer;
+}
+
+.code-help ul {
+  padding-left: 1.3em;
 }
 
 /* Full HUD Hide/Show Mode */

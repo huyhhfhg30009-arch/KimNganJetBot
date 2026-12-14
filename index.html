@@ -150,12 +150,14 @@
         <div class="code-preset-btns">
           <button type="button" id="btn-code-preset-square" class="mini-ghost-btn">Hình vuông</button>
           <button type="button" id="btn-code-preset-triangle" class="mini-ghost-btn">Hình tam giác</button>
+          <button type="button" id="btn-code-preset-star" class="mini-ghost-btn">Ngôi sao</button>
         </div>
         <textarea
           id="bot-code-input"
           class="code-textarea"
           spellcheck="false"
           aria-label="Mã lệnh vẽ quỹ đạo JetBot"
+          aria-describedby="bot-code-error"
         >clear()
 color("#76B900")
 pen_down()
@@ -168,7 +170,20 @@ repeat(4) {
           <button type="button" id="btn-code-stop" class="mini-ghost-btn">Dừng</button>
           <button type="button" id="btn-code-clear" class="mini-ghost-btn">Xóa nét</button>
         </div>
-        <div id="bot-code-status" class="code-status-line">Sẵn sàng · forward, left, right, repeat, square, triangle</div>
+        <div id="bot-code-error" class="code-status-line error" role="alert" hidden></div>
+        <div id="bot-code-status" class="code-status-line">Sẵn sàng</div>
+        <details class="code-help">
+          <summary>Lệnh vẽ JetBot</summary>
+          <ul>
+            <li><code>forward(0.5)</code>, <code>backward(0.5)</code> đi theo mét.</li>
+            <li><code>left(90)</code>, <code>right(90)</code> xoay theo độ.</li>
+            <li><code>repeat(5) { forward(0.85); left(144) }</code> vẽ ngôi sao khi hạ bút.</li>
+            <li><code>polygon(6, 0.35)</code>, <code>circle(0.4)</code> vẽ đa giác đều hoặc đường tròn.</li>
+            <li><code>arc(0.4, 90)</code> vẽ cung sang trái. Dùng góc âm để vẽ sang phải.</li>
+            <li><code>pen_up()</code>, <code>pen_down()</code>, <code>color("#D94382")</code>, <code>clear()</code> điều khiển bút và nét vẽ.</li>
+          </ul>
+          <p>Code dùng cú pháp JetBot và chạy từ vị trí hiện tại. Trong mê cung, robot dừng nếu gặp vật cản hoặc sát vạch đỏ.</p>
+        </details>
       </div>
     </aside>
 
