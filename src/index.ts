@@ -100,7 +100,10 @@ class JetBotWebApp {
   private obstacles: ObstacleBox[] = [];
   private lidarLinesMesh!: THREE.LineSegments;
   private lidarPointsMesh!: THREE.Points;
-  private raycaster = new THREE.Raycaster();
+  private readonly scanRay = new THREE.Ray();
+  private readonly scanHit = new THREE.Vector3();
+  private readonly scanBounds = new Map<THREE.Mesh, THREE.Box3>();
+  private lastRadarUpdate = -Infinity;
   private lidarRaysCount = 90;
   private lidarDistances: Float32Array;
 
@@ -180,7 +183,7 @@ class JetBotWebApp {
       0.05,
       120
     );
-    this.camera.position.set(2.35, 1.85, 2.55);
+    this.camera.position.set(-2.35, 1.85, 2.55);
 
     this.fpvCamera = new THREE.PerspectiveCamera(110, 240 / 150, 0.05, 45);
     const vfovDeg =
@@ -335,6 +338,7 @@ class JetBotWebApp {
       wMesh.name = 'arena_wall';
       this.arenaGroup.add(wMesh);
       this.obstacleMeshes.push(wMesh);
+      this.scanBounds.set(wMesh, new THREE.Box3().setFromObject(wMesh));
     }
 
     // Default ROS Test Obstacles
@@ -352,16 +356,18 @@ class JetBotWebApp {
 
     // 360-Degree RPLIDAR Laser Ray Lines + Hit Point Cloud
     const linePositions = new Float32Array(this.lidarRaysCount * 2 * 3);
-    const lineColors = new Float32Array(this.lidarRaysCount * 2 * 3);
+    const lineColors = new Float32Array(this.lidarRaysCount * 2 * 4);
     const lineGeo = new THREE.BufferGeometry();
-    lineGeo.setAttribute('position', new THREE.BufferAttribute(linePositions, 3));
-    lineGeo.setAttribute('color', new THREE.BufferAttribute(lineColors, 3));
+    lineGeo.setAttribute('position', new THREE.BufferAttribute(linePositions, 3).setUsage(THREE.DynamicDrawUsage));
+    lineGeo.setAttribute('color', new THREE.BufferAttribute(lineColors, 4).setUsage(THREE.DynamicDrawUsage));
     this.lidarLinesMesh = new THREE.LineSegments(
       lineGeo,
       new THREE.LineBasicMaterial({
         vertexColors: true,
         transparent: true,
-        opacity: 0.65,
+        depthWrite: false,
+        toneMapped: false,
+        blending: THREE.AdditiveBlending,
       })
     );
     this.lidarLinesMesh.visible = false;
@@ -371,12 +377,13 @@ class JetBotWebApp {
     const ptPositions = new Float32Array(this.lidarRaysCount * 3);
     const ptColors = new Float32Array(this.lidarRaysCount * 3);
     const ptGeo = new THREE.BufferGeometry();
-    ptGeo.setAttribute('position', new THREE.BufferAttribute(ptPositions, 3));
-    ptGeo.setAttribute('color', new THREE.BufferAttribute(ptColors, 3));
+    ptGeo.setAttribute('position', new THREE.BufferAttribute(ptPositions, 3).setUsage(THREE.DynamicDrawUsage));
+    ptGeo.setAttribute('color', new THREE.BufferAttribute(ptColors, 3).setUsage(THREE.DynamicDrawUsage));
     this.lidarPointsMesh = new THREE.Points(
       ptGeo,
       new THREE.PointsMaterial({
-        size: 0.16,
+        size: 0.075,
+        toneMapped: false,
         vertexColors: true,
         sizeAttenuation: true,
       })
@@ -498,6 +505,7 @@ class JetBotWebApp {
     mesh.userData.obstacleId = id;
     this.arenaGroup.add(mesh);
     this.obstacleMeshes.push(mesh);
+    this.scanBounds.set(mesh, new THREE.Box3().setFromObject(mesh));
     this.updateSimStatusBar();
   }
 
@@ -506,6 +514,7 @@ class JetBotWebApp {
     for (let i = this.obstacleMeshes.length - 1; i >= 0; i--) {
       const m = this.obstacleMeshes[i];
       if (m.name !== 'arena_wall') {
+        this.scanBounds.delete(m);
         this.arenaGroup.remove(m);
         m.geometry.dispose();
         this.obstacleMeshes.splice(i, 1);
@@ -518,8 +527,8 @@ class JetBotWebApp {
     for (const m of this.obstacleMeshes) {
       m.visible = visible;
     }
-    this.lidarLinesMesh.visible = visible && this.lidarScanEnabled;
-    this.lidarPointsMesh.visible = visible && this.lidarScanEnabled;
+    this.lidarLinesMesh.visible = visible && this.lidarScanEnabled && this.powerOn;
+    this.lidarPointsMesh.visible = visible && this.lidarScanEnabled && this.powerOn;
   }
 
   private initUI(): void {
@@ -583,7 +592,7 @@ class JetBotWebApp {
     });
 
     document.getElementById('btn-reset-camera')?.addEventListener('click', () => {
-      this.flyCameraTo([2.35, 1.85, 2.55], [0, 0.78, 0]);
+      this.flyCameraTo([-2.35, 1.85, 2.55], [0, 0.78, 0]);
     });
 
     // 3. Mode 2: Exploded View Slider & 7-Step Assembly Wizard
@@ -943,8 +952,8 @@ class JetBotWebApp {
       lidarScanBtn.setAttribute('aria-pressed', String(this.lidarScanEnabled));
       lidarScanBtn.textContent = `Tia Laser RPLIDAR 360°: ${this.lidarScanEnabled ? 'BẬT' : 'TẮT'}`;
       lidarScanBtn.classList.toggle('primary', this.lidarScanEnabled);
-      this.lidarLinesMesh.visible = this.mode === 'simulator' && this.lidarScanEnabled;
-      this.lidarPointsMesh.visible = this.mode === 'simulator' && this.lidarScanEnabled;
+      this.lidarLinesMesh.visible = this.mode === 'simulator' && this.lidarScanEnabled && this.powerOn;
+      this.lidarPointsMesh.visible = this.mode === 'simulator' && this.lidarScanEnabled && this.powerOn;
     });
 
     document.getElementById('btn-toggle-autopilot')?.addEventListener('click', () => {
@@ -1600,17 +1609,22 @@ class JetBotWebApp {
     ) as THREE.BufferAttribute;
 
     let minHitDist = maxRange;
+    const sweep = this.jetbot.animatable.rplidarTurret.rotation.y;
+    const fullTurn = Math.PI * 2;
+    const bounds = [...this.scanBounds.values()];
 
     for (let i = 0; i < this.lidarRaysCount; i++) {
       const localAngle = (i / this.lidarRaysCount) * Math.PI * 2;
       const worldAngle = localAngle + this.pose.heading;
-      _rayDir.set(Math.sin(worldAngle), 0, Math.cos(worldAngle)).normalize();
-
-      this.raycaster.set(_lidarOriginWorld, _rayDir);
-      this.raycaster.far = maxRange;
-
-      const hits = this.raycaster.intersectObjects(this.obstacleMeshes, false);
-      const hitDist = hits.length > 0 ? hits[0].distance : maxRange;
+      _rayDir.set(Math.sin(worldAngle), 0, Math.cos(worldAngle));
+      this.scanRay.set(_lidarOriginWorld, _rayDir);
+      let hitDist = maxRange;
+      // Arena obstacles are fixed axis-aligned boxes. Avoid per-ray triangle tests and sorting.
+      for (const box of bounds) {
+        if (this.scanRay.intersectBox(box, this.scanHit)) {
+          hitDist = Math.min(hitDist, this.scanHit.distanceTo(_lidarOriginWorld));
+        }
+      }
       this.lidarDistances[i] = hitDist;
       if (hitDist < minHitDist) minHitDist = hitDist;
 
@@ -1631,11 +1645,14 @@ class JetBotWebApp {
         _lidarOriginWorld.z
       );
       linePosAttr.setXYZ(i * 2 + 1, endX, endY, endZ);
-      lineColAttr.setXYZ(i * 2, r, g, b);
-      lineColAttr.setXYZ(i * 2 + 1, r, g, b);
+      // Clockwise sweep with a soft leading edge and a longer fading tail.
+      const age = THREE.MathUtils.euclideanModulo(localAngle - sweep + Math.PI, fullTurn) - Math.PI;
+      const pulse = Math.exp(-Math.abs(age) / (age < 0 ? 0.09 : 0.52));
+      lineColAttr.setXYZW(i * 2, r, g, b, 0.035 + pulse * 0.45);
+      lineColAttr.setXYZW(i * 2 + 1, r, g, b, 0.07 + pulse * 0.88);
 
       ptPosAttr.setXYZ(i, endX, isHit ? endY : -100, endZ);
-      ptColAttr.setXYZ(i, 1.0, 0.25, 0.35);
+      ptColAttr.setXYZ(i, 0.55 + pulse * 0.45, 0.05 + pulse * 0.28, 0.08 + pulse * 0.12);
     }
 
     linePosAttr.needsUpdate = true;
@@ -1643,6 +1660,8 @@ class JetBotWebApp {
     ptPosAttr.needsUpdate = true;
     ptColAttr.needsUpdate = true;
 
+    if (this.elapsedTotal - this.lastRadarUpdate < 1 / 30) return;
+    this.lastRadarUpdate = this.elapsedTotal;
     // Draw 2D SLAM Point Cloud Radar Canvas
     const radarCanvas = document.getElementById(
       'lidar-radar-canvas'
@@ -1682,7 +1701,7 @@ class JetBotWebApp {
       const localAngle = (i / this.lidarRaysCount) * Math.PI * 2;
       const dist = this.lidarDistances[i];
       const normR = Math.min(1, dist / maxRange) * maxPixR;
-      const px = cx + Math.sin(localAngle) * normR;
+      const px = cx - Math.sin(localAngle) * normR;
       const py = cy - Math.cos(localAngle) * normR;
 
       ctx.strokeStyle =
@@ -1699,6 +1718,12 @@ class JetBotWebApp {
         ctx.fillRect(px - 2, py - 2, 4, 4);
       }
     }
+
+    ctx.strokeStyle = '#a3e635';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx - Math.sin(sweep) * maxPixR, cy - Math.cos(sweep) * maxPixR);
+    ctx.stroke();
 
     // Robot center marker
     ctx.fillStyle = '#76b900';
@@ -2157,12 +2182,12 @@ class JetBotWebApp {
             window.setTimeout(poll, 5);
           } else {
             if (sync) gl.deleteSync(sync);
-            window.setTimeout(cb, 80);
+            requestAnimationFrame(cb);
           }
         };
         window.setTimeout(poll, 5);
       } else {
-        window.setTimeout(cb, 80);
+        requestAnimationFrame(cb);
       }
     };
 
@@ -2176,8 +2201,9 @@ class JetBotWebApp {
       if (this.powerOn) {
         this.jetbot.animatable.fanImpeller.rotation.y -= dt * 18.0;
         if (this.lidarScanEnabled) {
-          this.jetbot.animatable.rplidarTurret.rotation.y -= dt * 12.0;
-          this.jetbot.animatable.rplidarPulley.rotation.y -= dt * 45.0;
+          const scanDt = Math.min(rawDt, 0.1);
+          this.jetbot.animatable.rplidarTurret.rotation.y -= scanDt * 4.5;
+          this.jetbot.animatable.rplidarPulley.rotation.y -= scanDt * 4.5 * 4;
         }
       }
 

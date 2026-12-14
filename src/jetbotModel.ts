@@ -1,3 +1,5 @@
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { JETBOT } from './jetbotDimensions';
 import * as THREE from 'three';
 import type { TelemetryData } from './kinematics';
 
@@ -227,7 +229,7 @@ export function buildJetBotModel(maxAnisotropy = 4): JetBotModelHandles {
   // Shared PBR Materials
   const powderBump = createPowderCoatBumpTexture();
   const greenChassisMat = new THREE.MeshStandardMaterial({
-    color: 0x3b9c3f, // Metallic green anodized / powder-coated
+    color: 0x317d46, // Metallic green anodized / powder-coated
     roughness: 0.4,
     metalness: 0.6,
     bumpMap: powderBump,
@@ -319,7 +321,7 @@ export function buildJetBotModel(maxAnisotropy = 4): JetBotModelHandles {
   // 1. UNDERBODY & DRIVETRAIN (Y_chassis = 0.42)
   // ============================================================================
   const CHASSIS_Y = 0.42;
-  const CHASSIS_RADIUS = 1.066;
+  const CHASSIS_RADIUS = JETBOT.width / 2 - 0.004;
 
   // Build circular plate with 2 side wheel cutouts and 2 central wire slots
   const chassisShape = new THREE.Shape();
@@ -467,11 +469,11 @@ export function buildJetBotModel(maxAnisotropy = 4): JetBotModelHandles {
 
     // Output D-shaft
     const shaft = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.03, 0.03, 0.16, 16),
+      new THREE.CylinderGeometry(0.03, 0.03, 0.29, 16),
       silverMetalMat
     );
     shaft.rotation.z = Math.PI / 2;
-    shaft.position.set(side * 0.64, WHEEL_Y, 0);
+    shaft.position.set(side * 0.705, WHEEL_Y, 0);
     mGroup.add(shaft);
 
     motors.add(mGroup);
@@ -484,7 +486,8 @@ export function buildJetBotModel(maxAnisotropy = 4): JetBotModelHandles {
   } {
     const holder = new THREE.Group();
     const spinGroup = new THREE.Group();
-    const wheelCenterX = side * 0.82;
+    const tireWidth = 0.26;
+    const wheelCenterX = side * (JETBOT.width - tireWidth) / 2;
     spinGroup.position.set(wheelCenterX, WHEEL_Y, 0);
     holder.add(spinGroup);
 
@@ -498,9 +501,8 @@ export function buildJetBotModel(maxAnisotropy = 4): JetBotModelHandles {
     spinGroup.add(hexCoupling);
 
     // Matte black rubber tire barrel with recessed sidewall profile
-    const tireOuterRadius = 0.33;
+    const tireOuterRadius = WHEEL_Y - 0.013;
     const tireInnerRadius = 0.255;
-    const tireWidth = 0.26;
 
     const tireShape = new THREE.Shape();
     tireShape.absarc(0, 0, tireOuterRadius, 0, Math.PI * 2, false);
@@ -524,24 +526,36 @@ export function buildJetBotModel(maxAnisotropy = 4): JetBotModelHandles {
     spinGroup.add(tireMesh);
 
     // Raised 3D off-road tire tread blocks around circumference
-    const numTreads = 28;
-    const lugGeo = new THREE.BoxGeometry(0.11, 0.018, 0.036);
+    const treadBlocks: THREE.BufferGeometry[] = [];
+    const numTreads = 36;
+    const lugGeo = new THREE.BoxGeometry(0.075, 0.018, 0.028);
     for (let i = 0; i < numTreads; i++) {
       const angle = (i / numTreads) * Math.PI * 2;
-      for (const row of [-1, 1]) {
+      for (const row of [-1, 0, 1]) {
         const lug = new THREE.Mesh(lugGeo, tireRubberMat);
         const r = tireOuterRadius + 0.004;
         const rowAngle = angle + (row > 0 ? 0.04 : -0.04);
         lug.position.set(
-          row * 0.06,
+          row * 0.08,
           Math.cos(rowAngle) * r,
           Math.sin(rowAngle) * r
         );
         lug.rotation.x = rowAngle;
         lug.rotation.y = row * 0.28;
-        spinGroup.add(lug);
+        lug.updateMatrix();
+        treadBlocks.push(lugGeo.clone().applyMatrix4(lug.matrix));
       }
     }
+
+    const tread = new THREE.Mesh(mergeGeometries(treadBlocks), tireRubberMat);
+    spinGroup.add(tread);
+    lugGeo.dispose();
+    for (const block of treadBlocks) block.dispose();
+
+    const lip = new THREE.Mesh(new THREE.TorusGeometry(tireInnerRadius, 0.009, 8, 48), blueRimMat);
+    lip.rotation.y = Math.PI / 2;
+    lip.position.x = side * (tireWidth / 2 - 0.01);
+    spinGroup.add(lip);
 
     // Metallic Anodized Blue Rim: outer barrel + center hub + 5 twin-spoke pairs (10 spokes)
     const rimBarrelGeo = new THREE.CylinderGeometry(
@@ -980,6 +994,16 @@ export function buildJetBotModel(maxAnisotropy = 4): JetBotModelHandles {
   // DC Jack, Stacked HDMI/DP, 2x Dual USB 3.0 (Blue), RJ45 LAN, RESET/BOOT buttons
   const portX = -0.42;
 
+  const socketMat = new THREE.MeshStandardMaterial({ color: 0x06080b, roughness: 0.9 });
+  function addPortOpening(y: number, z: number, height: number, width: number, shellDepth: number) {
+    const opening = new THREE.Mesh(
+      new THREE.BoxGeometry(0.004, height, width),
+      socketMat
+    );
+    opening.position.set(portX - shellDepth / 2 - 0.002, JETSON_Y + y, z);
+    jetsonNano.add(opening);
+  }
+
   // Round DC Power Jack (front-left)
   const nanoDcJack = new THREE.Mesh(
     new THREE.BoxGeometry(0.14, 0.11, 0.095),
@@ -987,6 +1011,10 @@ export function buildJetBotModel(maxAnisotropy = 4): JetBotModelHandles {
   );
   nanoDcJack.position.set(portX, JETSON_Y + 0.065, 0.31);
   jetsonNano.add(nanoDcJack);
+  const jackRing = new THREE.Mesh(new THREE.TorusGeometry(0.032, 0.005, 8, 24), chromeMat);
+  jackRing.rotation.y = Math.PI / 2;
+  jackRing.position.set(portX - 0.071, JETSON_Y + 0.065, 0.31);
+  jetsonNano.add(jackRing);
 
   // Stacked HDMI / DisplayPort metal housing
   const hdmiDpStack = new THREE.Mesh(
@@ -995,6 +1023,8 @@ export function buildJetBotModel(maxAnisotropy = 4): JetBotModelHandles {
   );
   hdmiDpStack.position.set(portX, JETSON_Y + 0.088, 0.16);
   jetsonNano.add(hdmiDpStack);
+  addPortOpening(0.052, 0.16, 0.042, 0.124, 0.16);
+  addPortOpening(0.121, 0.16, 0.039, 0.13, 0.16);
 
   // 2x Dual-Stacked USB 3.0 Ports with Blue Inner Tongues
   for (const usbZ of [-0.01, -0.17]) {
@@ -1006,11 +1036,12 @@ export function buildJetBotModel(maxAnisotropy = 4): JetBotModelHandles {
     jetsonNano.add(usbShell);
 
     for (const ty of [0.058, 0.125]) {
+      addPortOpening(ty, usbZ, 0.052, 0.109, 0.16);
       const blueTongue = new THREE.Mesh(
-        new THREE.BoxGeometry(0.17, 0.018, 0.095),
+        new THREE.BoxGeometry(0.008, 0.016, 0.095),
         usbBlueMat
       );
-      blueTongue.position.set(portX - 0.004, JETSON_Y + ty, usbZ);
+      blueTongue.position.set(portX - 0.085, JETSON_Y + ty, usbZ);
       jetsonNano.add(blueTongue);
     }
   }
@@ -1036,6 +1067,7 @@ export function buildJetBotModel(maxAnisotropy = 4): JetBotModelHandles {
   );
   rj45Shell.position.set(portX, JETSON_Y + 0.082, -0.34);
   jetsonNano.add(rj45Shell);
+  addPortOpening(0.083, -0.34, 0.098, 0.127, 0.17);
 
   // Small RESET & BOOT buttons at rear-left edge
   for (const btnZ of [-0.46, -0.54]) {
@@ -1164,19 +1196,19 @@ export function buildJetBotModel(maxAnisotropy = 4): JetBotModelHandles {
   camBracketGroup.add(camBaseFlange);
 
   // Curved / angled green upright stalk
-  const stalkGeo = new THREE.BoxGeometry(0.28, 0.46, 0.026);
+  const stalkGeo = new THREE.BoxGeometry(0.28, 0.506, 0.026);
   const camStalk = new THREE.Mesh(stalkGeo, greenChassisMat);
-  camStalk.position.set(0, CHASSIS_Y + 0.25, 0.91);
-  camStalk.rotation.x = -0.12;
+  camStalk.position.set(0, CHASSIS_Y + 0.27, 0.82);
+  camStalk.rotation.x = 0.12;
   camStalk.castShadow = true;
   camBracketGroup.add(camStalk);
 
   // Tilt neck with 2 knurled silver/brass thumb screws
-  const neckY = CHASSIS_Y + 0.46;
-  const neckZ = 0.93;
+  const neckY = JETBOT.cameraAxis;
+  const neckZ = JETBOT.width / 2 - 0.194 - 0.02;
   for (const nx of [-0.16, 0.16]) {
     const thumbScrew = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.028, 0.028, 0.055, 16).rotateZ(Math.PI / 2),
+      new THREE.CylinderGeometry(0.028, 0.028, 0.065, 16).rotateZ(Math.PI / 2),
       brassMat
     );
     thumbScrew.position.set(nx, neckY, neckZ);
@@ -1186,7 +1218,6 @@ export function buildJetBotModel(maxAnisotropy = 4): JetBotModelHandles {
   // Camera Tilt Carrier + Square Black IMX219 PCB (25mm x 24mm)
   const camModuleGroup = new THREE.Group();
   camModuleGroup.position.set(0, neckY, neckZ + 0.02);
-  camModuleGroup.rotation.x = 0.08; // slight downward look angle
   camBracketGroup.add(camModuleGroup);
 
   const camPcb = new THREE.Mesh(
@@ -1320,6 +1351,12 @@ export function buildJetBotModel(maxAnisotropy = 4): JetBotModelHandles {
   lowerLidarPlate.castShadow = true;
   lowerLidarPlate.receiveShadow = true;
   rplidarAssy.add(lowerLidarPlate);
+  const deckFastener = new THREE.CylinderGeometry(0.021, 0.021, 0.012, 12);
+  for (const [x, z] of jetsonStandoffs) {
+    const screw = new THREE.Mesh(deckFastener, chromeMat);
+    screw.position.set(x, LIDAR_BASE_Y + 0.018, z);
+    rplidarAssy.add(screw);
+  }
 
   // 4 Matte-Black Hexagonal Standoffs supporting the RPLIDAR upper deck
   const LIDAR_DECK_Y = 1.38;
@@ -1365,8 +1402,9 @@ export function buildJetBotModel(maxAnisotropy = 4): JetBotModelHandles {
   // Rotating RPLIDAR A1 Cylindrical Turret Head (center Z = +0.05)
   const rplidarTurret = new THREE.Group();
   const TURRET_RADIUS = 0.38;
-  const TURRET_HEIGHT = 0.24;
-  rplidarTurret.position.set(0, LIDAR_DECK_Y + 0.02, 0.05);
+  const turretBaseY = LIDAR_DECK_Y + 0.02;
+  const TURRET_HEIGHT = JETBOT.lidarTop - turretBaseY;
+  rplidarTurret.position.set(0, turretBaseY, JETBOT.lidarCenterZ);
   rplidarAssy.add(rplidarTurret);
 
   const turretTopTex = createRplidarTopTexture(maxAnisotropy);
@@ -1389,12 +1427,20 @@ export function buildJetBotModel(maxAnisotropy = 4): JetBotModelHandles {
   turretBody.castShadow = true;
   rplidarTurret.add(turretBody);
 
+  const retainingRing = new THREE.Mesh(
+    new THREE.TorusGeometry(TURRET_RADIUS, 0.006, 8, 64),
+    anodizedBlackHeatsinkMat
+  );
+  retainingRing.rotation.x = Math.PI / 2;
+  retainingRing.position.y = 0.045;
+  rplidarTurret.add(retainingRing);
+
   // Optical Laser Window Cavity & Violet-Coated Receiver Lens on Turret Side
   const windowBezel = new THREE.Mesh(
     new THREE.BoxGeometry(0.18, 0.11, 0.08),
     new THREE.MeshStandardMaterial({ color: 0x090a0d, roughness: 0.8 })
   );
-  windowBezel.position.set(0, TURRET_HEIGHT * 0.52, TURRET_RADIUS - 0.02);
+  windowBezel.position.set(0, JETBOT.lidarAxis - turretBaseY, TURRET_RADIUS - 0.02);
   rplidarTurret.add(windowBezel);
 
   const laserLens = new THREE.Mesh(
@@ -1408,7 +1454,7 @@ export function buildJetBotModel(maxAnisotropy = 4): JetBotModelHandles {
       clearcoat: 1.0,
     })
   );
-  laserLens.position.set(0.03, TURRET_HEIGHT * 0.52, TURRET_RADIUS - 0.01);
+  laserLens.position.set(0.03, JETBOT.lidarAxis - turretBaseY, TURRET_RADIUS - 0.01);
   rplidarTurret.add(laserLens);
 
   // Off-Center Silver Stepper Motor + Black Drive Pulley + Rubber Belt Drive at Rear (Z = -0.34)
@@ -1475,7 +1521,7 @@ export function buildJetBotModel(maxAnisotropy = 4): JetBotModelHandles {
 
   // Lidar Origin Anchor for 360-degree Raycaster scanning
   const lidarOriginAnchor = new THREE.Object3D();
-  lidarOriginAnchor.position.set(0, LIDAR_DECK_Y + 0.14, 0.05);
+  lidarOriginAnchor.position.set(0, JETBOT.lidarAxis, JETBOT.lidarCenterZ);
   rplidarAssy.add(lidarOriginAnchor);
 
   return {

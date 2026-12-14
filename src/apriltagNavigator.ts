@@ -1,3 +1,4 @@
+import { JETBOT } from './jetbotDimensions';
 import * as THREE from 'three';
 import type { RobotPose } from './kinematics';
 import {
@@ -25,7 +26,7 @@ export const CAMERA_OBSTACLE_THRESHOLD_M = 0.65;
 // Calibrated physical JetBot geometry at 1 unit = 1.00 m
 const WHEEL_RADIUS_M = 0.033;
 const TRACK_WIDTH_M = 0.195;
-const CAMERA_FORWARD_OFFSET_M = 0.095;
+const CAMERA_FORWARD_OFFSET_M = (JETBOT.width / 2 - 0.024) / 10;
 const DOCK_LATERAL_TOLERANCE_M = 0.02;
 const DOCK_HEADING_TOLERANCE_RAD = THREE.MathUtils.degToRad(2);
 
@@ -249,7 +250,7 @@ export function getCameraWorldPositionFromPose(
   pose: RobotPose,
   out = new THREE.Vector3()
 ): THREE.Vector3 {
-  const camHeightM = 0.088;
+  const camHeightM = JETBOT.cameraAxis / 10;
   out.set(
     pose.x + Math.sin(pose.heading) * CAMERA_FORWARD_OFFSET_M,
     camHeightM,
@@ -265,8 +266,9 @@ export function getLidarWorldPositionFromPose(
   pose: RobotPose,
   out = new THREE.Vector3()
 ): THREE.Vector3 {
-  const lidarHeightM = 0.155;
-  out.set(pose.x, lidarHeightM, pose.z);
+  const offset = JETBOT.lidarCenterZ / 10;
+  out.set(pose.x + Math.sin(pose.heading) * offset, JETBOT.lidarAxis / 10,
+    pose.z + Math.cos(pose.heading) * offset);
   return out;
 }
 
