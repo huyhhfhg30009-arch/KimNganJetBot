@@ -188,7 +188,7 @@ repeat(4) {
     </aside>
 
     <!-- Mode 1 & Mode 2 Contextual Info Drawer (Right-Bottom Above Dock, Non-Occluding) -->
-    <aside id="context-info-card" class="hud-panel" aria-live="polite">
+    <aside id="context-info-card" class="hud-panel hidden" aria-live="polite">
       <div class="info-card-header">
         <div>
           <span class="info-code-badge" id="info-code">LIDAR-A1M8</span>
@@ -388,9 +388,9 @@ repeat(4) {
     </section>
 
     <!-- Unified Collapsible Bottom Control Dock -->
-    <div id="bottom-dock-wrapper">
-      <button type="button" id="btn-toggle-dock" class="dock-collapse-handle" aria-label="Thu gọn hoặc mở rộng bảng điều khiển">
-        <span id="dock-toggle-label">▾ Thu gọn bảng điều khiển [H]</span>
+    <div id="bottom-dock-wrapper" class="collapsed">
+      <button type="button" id="btn-toggle-dock" class="dock-collapse-handle" aria-controls="bottom-dock" aria-expanded="false">
+        <span id="dock-toggle-label">▴ Mở rộng bảng điều khiển</span>
       </button>
 
       <footer id="bottom-dock" class="hud-panel" aria-label="Bảng điều khiển trung tâm">

@@ -108,7 +108,6 @@ class JetBotWebApp {
   private lidarDistances: Float32Array;
 
   // Application State
-  private activeHotspotId = 1;
   private activeAssemblyStep = 7;
   private explodedFactor = 0;
   private targetExplodedFactor = 0;
@@ -165,7 +164,6 @@ class JetBotWebApp {
     this.buildArenaAndLidarVisuals();
     this.initAprilTagMazeAndCodeDrawer();
     this.initUI();
-    this.selectHotspot(1, false);
     this.exposeDebugHook();
     this.startRenderLoop();
   }
@@ -552,7 +550,7 @@ class JetBotWebApp {
       pin.className = 'hotspot-pin';
       pin.setAttribute('aria-label', `Hotspot ${hs.id}: ${hs.name}`);
       pin.innerHTML = `<span class="pin-num">${hs.id}</span><span>${hs.name}</span>`;
-      pin.addEventListener('click', () => this.selectHotspot(hs.id, true));
+      pin.addEventListener('click', () => this.selectHotspot(hs.id));
       hotspotsLayer.appendChild(pin);
       this.hotspotPinEls.set(hs.id, pin);
 
@@ -562,7 +560,7 @@ class JetBotWebApp {
       dBtn.className = 'hotspot-dock-btn';
       dBtn.setAttribute('data-hotspot-dock', String(hs.id));
       dBtn.innerHTML = `<span class="num-badge">${hs.id}</span><span class="truncate">${hs.name}</span>`;
-      dBtn.addEventListener('click', () => this.selectHotspot(hs.id, true));
+      dBtn.addEventListener('click', () => this.selectHotspot(hs.id));
       dockContainer.appendChild(dBtn);
     }
 
@@ -638,15 +636,16 @@ class JetBotWebApp {
     // 5. Mode 4: Telemetry & Interactive Hardware Wiring Diagram
     this.initWiringDiagram();
 
-    // 6. Collapsible Bottom Dock (`H` shortcut or button click)
+    // 6. Collapsible Bottom Dock
     const dockWrapper = document.getElementById('bottom-dock-wrapper')!;
     const dockToggleBtn = document.getElementById('btn-toggle-dock')!;
     const dockToggleLabel = document.getElementById('dock-toggle-label')!;
     const toggleDock = () => {
       const collapsed = dockWrapper.classList.toggle('collapsed');
+      dockToggleBtn.setAttribute('aria-expanded', String(!collapsed));
       dockToggleLabel.textContent = collapsed
-        ? '▴ Mở rộng bảng điều khiển [H]'
-        : '▾ Thu gọn bảng điều khiển [H]';
+        ? '▴ Mở rộng bảng điều khiển'
+        : '▾ Thu gọn bảng điều khiển';
     };
     dockToggleBtn.addEventListener('click', toggleDock);
 
@@ -1303,7 +1302,7 @@ class JetBotWebApp {
 
     const infoCard = document.getElementById('context-info-card')!;
     if (nextMode === 'showroom') {
-      infoCard.classList.remove('hidden');
+      infoCard.classList.add('hidden');
       this.targetExplodedFactor = 0;
       this.setAssemblyStep(7, false);
       this.pose.x = 0;
@@ -1311,7 +1310,7 @@ class JetBotWebApp {
       this.pose.heading = 0;
       this.updateRobotTransform();
       this.setArenaObstaclesVisible(false);
-      this.selectHotspot(this.activeHotspotId, true);
+      this.flyCameraTo([-2.35, 1.85, 2.55], [0, 0.78, 0]);
     } else if (nextMode === 'assembly') {
       infoCard.classList.remove('hidden');
       this.pose.x = 0;
@@ -1356,10 +1355,9 @@ class JetBotWebApp {
     }
   }
 
-  private selectHotspot(id: number, animateCamera = true): void {
+  private selectHotspot(id: number): void {
     const hs = JETBOT_HOTSPOTS.find((h) => h.id === id);
     if (!hs) return;
-    this.activeHotspotId = id;
 
     // Highlight active pin & dock button
     this.hotspotPinEls.forEach((el, key) => {
@@ -1369,13 +1367,9 @@ class JetBotWebApp {
       btn.classList.toggle('active', Number(btn.getAttribute('data-hotspot-dock')) === id);
     });
 
-    // If user clicks Jetson Nano hotspot while Lidar tier hides it, ensure clear view
     this.populateInfoCardForHotspot(hs);
     document.getElementById('context-info-card')?.classList.remove('hidden');
-
-    if (animateCamera) {
-      this.flyCameraTo(hs.cameraPos, hs.cameraTarget);
-    }
+    this.flyCameraTo(hs.cameraPos, hs.cameraTarget);
   }
 
   private populateInfoCardForHotspot(hs: HotspotSpec): void {
