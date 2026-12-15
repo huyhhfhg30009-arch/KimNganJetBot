@@ -78,7 +78,77 @@ export interface TelemetryData {
 const WHEEL_RADIUS = 0.33; // 33mm in scene units (1 unit = 100mm)
 const TRACK_WIDTH = 1.95; // distance between left & right wheels in scene units
 const ROBOT_COLLISION_RADIUS = 1.15;
-const ARENA_HALF_SIZE = 13.5;
+export const ARENA_WALL_CENTER = 14.2;
+export const ARENA_WALL_THICKNESS = 0.35;
+const ARENA_CENTER_LIMIT = ARENA_WALL_CENTER - ARENA_WALL_THICKNESS / 2 - ROBOT_COLLISION_RADIUS;
+const MAX_ANGULAR_SPEED = 2.6;
+
+function clampToArena(value: number): number {
+  return Math.max(-ARENA_CENTER_LIMIT, Math.min(value, ARENA_CENTER_LIMIT));
+}
+
+function obstacleOffset(x: number, z: number, box: ObstacleBox): [number, number] {
+  const dx = x - box.x;
+  const dz = z - box.z;
+  return [
+    dx - Math.max(-box.width / 2, Math.min(dx, box.width / 2)),
+    dz - Math.max(-box.depth / 2, Math.min(dz, box.depth / 2)),
+  ];
+}
+
+function pathClearance(pose: RobotPose, heading: number, obstacles: ObstacleBox[]): number {
+  const stepX = Math.sin(heading) * 0.25;
+  const stepZ = Math.cos(heading) * 0.25;
+  for (let step = 1; step <= 24; step++) {
+    const x = pose.x + step * stepX;
+    const z = pose.z + step * stepZ;
+    if (clampToArena(x) !== x || clampToArena(z) !== z) return (step - 1) * 0.25;
+    for (const obstacle of obstacles) {
+      const [dx, dz] = obstacleOffset(x, z, obstacle);
+      if (dx * dx + dz * dz < ROBOT_COLLISION_RADIUS ** 2 - 1e-8) return (step - 1) * 0.25;
+    }
+  }
+  return 6;
+}
+
+export class ArenaAutopilot {
+  private targetHeading: number | null = null;
+
+  reset(): void {
+    this.targetHeading = null;
+  }
+
+  drive(pose: RobotPose, obstacles: ObstacleBox[], dt: number): DriveInput {
+    if (this.targetHeading === null) {
+      if (pathClearance(pose, pose.heading, obstacles) >= 2.5) {
+        return { throttle: 0.72, steering: 0 };
+      }
+
+      // Prefer open directions with enough space to leave the wall or corner.
+      let bestScore = -Infinity;
+      for (let index = 1; index < 24; index++) {
+        const turn = (index <= 12 ? index : index - 24) * Math.PI / 12;
+        const heading = pose.heading + turn;
+        const clearance = pathClearance(pose, heading, obstacles);
+        const score = clearance - Math.abs(turn) * 0.35;
+        if (clearance >= 2.5 && score > bestScore) {
+          this.targetHeading = heading;
+          bestScore = score;
+        }
+      }
+    }
+
+    if (this.targetHeading === null) return { throttle: 0, steering: 0 };
+    const remaining = this.targetHeading - pose.heading;
+    if (Math.abs(remaining) < 0.001) {
+      this.reset();
+      return { throttle: 0, steering: 0 };
+    }
+    const maxTurn = MAX_ANGULAR_SPEED * Math.max(dt, 0.0001);
+    const steering = -Math.max(-1, Math.min(1, remaining / maxTurn));
+    return { throttle: 0, steering };
+  }
+}
 
 /**
  * Steps differential-drive kinematics for the NVIDIA JetBot with obstacle & boundary collision.
@@ -92,7 +162,7 @@ export function stepDifferentialDrive(
   const clampedDt = Math.min(Math.max(dt, 0), 0.1);
   const mult = input.speedMultiplier ?? 1.0;
   const maxLinearSpeed = 3.2 * mult; // scene units / s
-  const maxAngularSpeed = 2.6 * mult; // rad / s
+  const maxAngularSpeed = MAX_ANGULAR_SPEED * mult;
 
   const v = input.throttle * maxLinearSpeed;
   const omega = -input.steering * maxAngularSpeed;
@@ -111,35 +181,32 @@ export function stepDifferentialDrive(
   const nextX = pose.x + Math.sin(nextHeading) * v * clampedDt;
   const nextZ = pose.z + Math.cos(nextHeading) * v * clampedDt;
 
-  let finalX = nextX;
-  let finalZ = nextZ;
-  let collided = false;
-
-  // Arena perimeter clamp
-  if (Math.abs(finalX) > ARENA_HALF_SIZE) {
-    finalX = Math.sign(finalX) * ARENA_HALF_SIZE;
-    collided = true;
-  }
-  if (Math.abs(finalZ) > ARENA_HALF_SIZE) {
-    finalZ = Math.sign(finalZ) * ARENA_HALF_SIZE;
-    collided = true;
-  }
+  let finalX = clampToArena(nextX);
+  let finalZ = clampToArena(nextZ);
+  let collided = finalX !== nextX || finalZ !== nextZ;
 
   // Circle vs AABB obstacle collision resolution
   for (const obs of obstacles) {
-    const halfW = obs.width / 2;
-    const halfD = obs.depth / 2;
-    const closestX = Math.max(obs.x - halfW, Math.min(finalX, obs.x + halfW));
-    const closestZ = Math.max(obs.z - halfD, Math.min(finalZ, obs.z + halfD));
-    const dx = finalX - closestX;
-    const dz = finalZ - closestZ;
+    const [dx, dz] = obstacleOffset(finalX, finalZ, obs);
     const distSq = dx * dx + dz * dz;
-    if (distSq < ROBOT_COLLISION_RADIUS * ROBOT_COLLISION_RADIUS) {
+    if (distSq < ROBOT_COLLISION_RADIUS ** 2 - 1e-8) {
       collided = true;
-      const dist = Math.sqrt(distSq) || 0.001;
-      const overlap = ROBOT_COLLISION_RADIUS - dist;
-      finalX += (dx / dist) * overlap;
-      finalZ += (dz / dist) * overlap;
+      if (distSq === 0) {
+        const localX = finalX - obs.x;
+        const localZ = finalZ - obs.z;
+        if (obs.width / 2 - Math.abs(localX) < obs.depth / 2 - Math.abs(localZ)) {
+          finalX = obs.x + Math.sign(localX || finalX - pose.x || 1) * (obs.width / 2 + ROBOT_COLLISION_RADIUS);
+        } else {
+          finalZ = obs.z + Math.sign(localZ || finalZ - pose.z || 1) * (obs.depth / 2 + ROBOT_COLLISION_RADIUS);
+        }
+      } else {
+        const dist = Math.sqrt(distSq);
+        const overlap = ROBOT_COLLISION_RADIUS - dist;
+        finalX += (dx / dist) * overlap;
+        finalZ += (dz / dist) * overlap;
+      }
+      finalX = clampToArena(finalX);
+      finalZ = clampToArena(finalZ);
     }
   }
 
@@ -152,6 +219,10 @@ export function stepDifferentialDrive(
   const casterSwivelAngle =
     pose.casterSwivelAngle + (targetSwivel - pose.casterSwivelAngle) * swivelLerp;
 
+  const actualTravel = (finalX - pose.x) * Math.sin(nextHeading) + (finalZ - pose.z) * Math.cos(nextHeading);
+  const travelInDriveDirection = Math.max(0, Math.min(Math.abs(v) * clampedDt, Math.sign(v) * actualTravel));
+  const drivenTravel = Math.sign(v) * travelInDriveDirection;
+  const actualSpeed = clampedDt > 0 ? drivenTravel / clampedDt : 0;
   return {
     collided,
     pose: {
@@ -161,10 +232,10 @@ export function stepDifferentialDrive(
       leftWheelAngle: pose.leftWheelAngle + leftOmega * clampedDt,
       rightWheelAngle: pose.rightWheelAngle + rightOmega * clampedDt,
       casterSwivelAngle,
-      casterRollAngle: pose.casterRollAngle + (v / 0.14) * clampedDt,
+      casterRollAngle: pose.casterRollAngle + drivenTravel / 0.14,
       leftRpm,
       rightRpm,
-      linearVelocity: Number((v * 0.1).toFixed(2)), // convert to m/s
+      linearVelocity: Number(((collided ? actualSpeed : v) * 0.1).toFixed(2)),
       angularVelocity: Number(omega.toFixed(2)),
     },
   };

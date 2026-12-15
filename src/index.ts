@@ -6,6 +6,9 @@ import * as xb from 'xrblocks';
 
 import { buildJetBotModel, type JetBotModelHandles } from './jetbotModel';
 import {
+  ARENA_WALL_CENTER,
+  ARENA_WALL_THICKNESS,
+  ArenaAutopilot,
   stepDifferentialDrive,
   computeExplodedOffsets,
   computeAssemblyStepState,
@@ -115,6 +118,7 @@ class JetBotWebApp {
   private lidarTierVisible = true;
   private lidarScanEnabled = true;
   private autopilotEnabled = false;
+  private readonly arenaAutopilot = new ArenaAutopilot();
   private powerOn = true;
   private simulatedLoadActive = false;
   private selectedWiringNodeId = 'jetson';
@@ -322,12 +326,14 @@ class JetBotWebApp {
       roughness: 0.5,
       metalness: 0.4,
     });
-    const arenaRadius = 14.2;
+    const arenaRadius = ARENA_WALL_CENTER;
+    const wallLength = arenaRadius * 2;
+    const thickness = ARENA_WALL_THICKNESS;
     const wallSpecs: Array<[number, number, number, number]> = [
-      [0, arenaRadius, 28.4, 0.35],
-      [0, -arenaRadius, 28.4, 0.35],
-      [arenaRadius, 0, 0.35, 28.4],
-      [-arenaRadius, 0, 0.35, 28.4],
+      [0, arenaRadius, wallLength, thickness],
+      [0, -arenaRadius, wallLength, thickness],
+      [arenaRadius, 0, thickness, wallLength],
+      [-arenaRadius, 0, thickness, wallLength],
     ];
     for (const [wx, wz, ww, wd] of wallSpecs) {
       const wMesh = new THREE.Mesh(new THREE.BoxGeometry(ww, 0.9, wd), wallMat);
@@ -983,6 +989,7 @@ class JetBotWebApp {
     });
 
     document.getElementById('btn-reset-pose')?.addEventListener('click', () => {
+      this.arenaAutopilot.reset();
       this.pose.x = 0;
       this.pose.z = 0;
       this.pose.heading = 0;
@@ -1046,6 +1053,7 @@ class JetBotWebApp {
   }
 
   private syncAutopilotBtn(): void {
+    this.arenaAutopilot.reset();
     const btn = document.getElementById('btn-toggle-autopilot');
     if (!btn) return;
     btn.setAttribute('aria-pressed', String(this.autopilotEnabled));
@@ -1254,6 +1262,7 @@ class JetBotWebApp {
 
   public switchMode(nextMode: AppMode): void {
     const prevMode = this.mode;
+    this.arenaAutopilot.reset();
     this.mode = nextMode;
     document.body.setAttribute('data-mode', nextMode);
 
@@ -1487,7 +1496,7 @@ class JetBotWebApp {
     });
   }
 
-  private readCombinedDriveInput(): DriveInput {
+  private readCombinedDriveInput(dt: number): DriveInput {
     let throttle = this.virtualDrive.throttle;
     let steering = this.virtualDrive.steering;
 
@@ -1510,28 +1519,11 @@ class JetBotWebApp {
       }
     }
 
-    // ROS Autonomous Obstacle Avoidance Mode
-    if (this.autopilotEnabled && this.mode === 'simulator') {
-      // Check front sector rays (indices around 0 / 90)
-      let minFrontDist = 12.0;
-      let leftClearance = 0;
-      let rightClearance = 0;
-      for (let i = 0; i < this.lidarRaysCount; i++) {
-        const angleRad = (i / this.lidarRaysCount) * Math.PI * 2;
-        const d = this.lidarDistances[i];
-        if (Math.cos(angleRad) > 0.7) {
-          minFrontDist = Math.min(minFrontDist, d);
-        }
-        if (Math.sin(angleRad) > 0.2) leftClearance += d;
-        if (Math.sin(angleRad) < -0.2) rightClearance += d;
+    if (this.autopilotEnabled && this.mode === 'simulator' && !this.codeExecutor.running) {
+      if (Math.abs(throttle) <= 0.05 && Math.abs(steering) <= 0.05) {
+        return this.arenaAutopilot.drive(this.pose, this.obstacles, dt);
       }
-      if (minFrontDist < 2.4) {
-        throttle = 0.2;
-        steering = leftClearance > rightClearance ? -0.85 : 0.85;
-      } else {
-        throttle = 0.72;
-        steering = Math.sin(this.elapsedTotal * 0.7) * 0.2;
-      }
+      this.arenaAutopilot.reset();
     }
 
     // Simulated 80% load in Telemetry Mode
@@ -1612,18 +1604,20 @@ class JetBotWebApp {
       const worldAngle = localAngle + this.pose.heading;
       _rayDir.set(Math.sin(worldAngle), 0, Math.cos(worldAngle));
       this.scanRay.set(_lidarOriginWorld, _rayDir);
+      // Simulated occupancy scan includes low barriers below the LiDAR model.
+      this.scanRay.origin.y = 0.45;
       let hitDist = maxRange;
       // Arena obstacles are fixed axis-aligned boxes. Avoid per-ray triangle tests and sorting.
       for (const box of bounds) {
         if (this.scanRay.intersectBox(box, this.scanHit)) {
-          hitDist = Math.min(hitDist, this.scanHit.distanceTo(_lidarOriginWorld));
+          hitDist = Math.min(hitDist, this.scanHit.distanceTo(this.scanRay.origin));
         }
       }
       this.lidarDistances[i] = hitDist;
       if (hitDist < minHitDist) minHitDist = hitDist;
 
       const endX = _lidarOriginWorld.x + _rayDir.x * hitDist;
-      const endY = _lidarOriginWorld.y;
+      const endY = hitDist < maxRange ? this.scanRay.origin.y : _lidarOriginWorld.y;
       const endZ = _lidarOriginWorld.z + _rayDir.z * hitDist;
 
       const isHit = hitDist < maxRange - 0.05;
@@ -1642,8 +1636,8 @@ class JetBotWebApp {
       // Clockwise sweep with a soft leading edge and a longer fading tail.
       const age = THREE.MathUtils.euclideanModulo(localAngle - sweep + Math.PI, fullTurn) - Math.PI;
       const pulse = Math.exp(-Math.abs(age) / (age < 0 ? 0.09 : 0.52));
-      lineColAttr.setXYZW(i * 2, r, g, b, 0.035 + pulse * 0.45);
-      lineColAttr.setXYZW(i * 2 + 1, r, g, b, 0.07 + pulse * 0.88);
+      lineColAttr.setXYZW(i * 2, r, g, b, pulse * 0.22);
+      lineColAttr.setXYZW(i * 2 + 1, r, g, b, pulse * 0.7);
 
       ptPosAttr.setXYZ(i, endX, isHit ? endY : -100, endZ);
       ptColAttr.setXYZ(i, 0.55 + pulse * 0.45, 0.05 + pulse * 0.28, 0.08 + pulse * 0.12);
@@ -1984,7 +1978,7 @@ class JetBotWebApp {
   }
 
   private stepActiveSimulation(dt: number): void {
-    const driveInput = this.readCombinedDriveInput();
+    const driveInput = this.readCombinedDriveInput(dt);
 
     if (this.mode === 'apriltag') {
       this.jetbot.root.updateMatrixWorld(true);
@@ -2069,6 +2063,9 @@ class JetBotWebApp {
           this.mode === 'simulator' ? this.obstacles : []
         );
         this.pose = result.pose;
+        if (result.collided && driveInput.throttle !== 0 && this.mode === 'simulator') {
+          this.arenaAutopilot.reset();
+        }
       }
 
       if (this.mode === 'telemetry') {

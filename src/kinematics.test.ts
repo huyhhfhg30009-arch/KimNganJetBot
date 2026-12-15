@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ARENA_WALL_CENTER,
+  ARENA_WALL_THICKNESS,
+  ArenaAutopilot,
   stepDifferentialDrive,
   computeExplodedOffsets,
   computeAssemblyStepState,
@@ -54,6 +57,41 @@ test('stepDifferentialDrive resolves obstacle collision and sets collided flag',
   );
   assert.equal(collided, true);
   assert.ok(pose.z < 0.5, 'Robot is pushed back from obstacle');
+});
+
+test('perimeter stops the chassis before the wall and permits reversing', () => {
+  const innerWall = ARENA_WALL_CENTER - ARENA_WALL_THICKNESS / 2;
+  const start = { ...initialPose, z: innerWall - 1.2 };
+  const forward = { throttle: 1, steering: 0, speedMultiplier: 2 };
+  const contact = stepDifferentialDrive(start, forward, 0.1);
+  assert.equal(contact.collided, true);
+  assert.ok(contact.pose.z + 1.15 <= innerWall);
+  assert.equal(stepDifferentialDrive(contact.pose, forward, 0.1).pose.linearVelocity, 0);
+  const reverse = stepDifferentialDrive(contact.pose, { throttle: -1, steering: 0 }, 0.1);
+  assert.equal(reverse.collided, false);
+  assert.ok(reverse.pose.z < contact.pose.z);
+});
+
+test('autopilot pivots away and drives out of contact with a wall, a corner, or a box', () => {
+  const limit = ARENA_WALL_CENTER - ARENA_WALL_THICKNESS / 2 - 1.15;
+  const box = { id: 'box', x: 0, z: 2, width: 2, depth: 1, height: 1, color: 0 };
+  const scenarios = [
+    { start: { ...initialPose, z: limit }, obstacles: [] },
+    { start: { ...initialPose, x: limit, z: limit, heading: Math.PI / 4 }, obstacles: [] },
+    { start: { ...initialPose, z: 0.35 }, obstacles: [box] },
+  ];
+  for (const { start, obstacles } of scenarios) {
+    const autopilot = new ArenaAutopilot();
+    const dt = 0.05;
+    assert.equal(autopilot.drive(start, obstacles, dt).throttle, 0);
+    let pose = start;
+    for (let frame = 0; frame < 90; frame++) {
+      const result = stepDifferentialDrive(pose, autopilot.drive(pose, obstacles, dt), dt, obstacles);
+      assert.equal(result.collided, false);
+      pose = result.pose;
+    }
+    assert.ok(Math.hypot(pose.x - start.x, pose.z - start.z) > 4);
+  }
 });
 
 test('computeExplodedOffsets returns zero offsets at t=0 and separated offsets at t=1', () => {
