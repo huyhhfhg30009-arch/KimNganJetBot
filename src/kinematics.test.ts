@@ -94,6 +94,40 @@ test('autopilot pivots away and drives out of contact with a wall, a corner, or 
   }
 });
 
+test('autopilot returns inward into the arena instead of hugging perimeter walls', () => {
+  const limit = ARENA_WALL_CENTER - ARENA_WALL_THICKNESS / 2 - 1.15;
+  const autopilot = new ArenaAutopilot();
+  const dt = 0.05;
+  // Start near +Z wall heading parallel to the wall (+X)
+  let pose: RobotPose = { ...initialPose, x: -4, z: limit - 0.8, heading: Math.PI / 2 };
+  let interiorFrames = 0;
+  for (let frame = 0; frame < 360; frame++) {
+    const result = stepDifferentialDrive(pose, autopilot.drive(pose, [], dt), dt, []);
+    assert.equal(result.collided, false);
+    pose = result.pose;
+    const wallMargin = Math.min(limit - Math.abs(pose.x), limit - Math.abs(pose.z));
+    if (wallMargin > 4.5) interiorFrames++;
+  }
+  assert.ok(
+    interiorFrames > 120,
+    `Expected robot to explore interior instead of hugging wall, got only ${interiorFrames} interior frames`
+  );
+});
+
+test('autopilot avoids an interior obstacle with a minimal turn instead of over-rotating', () => {
+  const autopilot = new ArenaAutopilot();
+  const dt = 0.05;
+  const barrier = { id: 'b', x: 0, z: 6.8, width: 3.2, depth: 0.8, height: 1.4, color: 0 };
+  let pose: RobotPose = { ...initialPose, x: 0, z: 2.5, heading: 0 };
+  for (let frame = 0; frame < 40; frame++) {
+    const res = stepDifferentialDrive(pose, autopilot.drive(pose, [barrier], dt), dt, [barrier]);
+    assert.equal(res.collided, false);
+    pose = res.pose;
+  }
+  const turnedDeg = Math.abs(Math.atan2(Math.sin(pose.heading), Math.cos(pose.heading))) * (180 / Math.PI);
+  assert.ok(turnedDeg >= 20 && turnedDeg <= 75, `Expected modest turn (20..75 deg), got ${turnedDeg.toFixed(1)} deg`);
+});
+
 test('computeExplodedOffsets returns zero offsets at t=0 and separated offsets at t=1', () => {
   const zero = computeExplodedOffsets(0);
   assert.deepEqual(zero.rplidarAssy, [0, 0, 0]);

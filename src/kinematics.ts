@@ -87,6 +87,14 @@ function clampToArena(value: number): number {
   return Math.max(-ARENA_CENTER_LIMIT, Math.min(value, ARENA_CENTER_LIMIT));
 }
 
+function wallMarginAt(x: number, z: number): number {
+  return Math.min(ARENA_CENTER_LIMIT - Math.abs(x), ARENA_CENTER_LIMIT - Math.abs(z));
+}
+
+function normalizeAngle(angle: number): number {
+  return Math.atan2(Math.sin(angle), Math.cos(angle));
+}
+
 function obstacleOffset(x: number, z: number, box: ObstacleBox): [number, number] {
   const dx = x - box.x;
   const dz = z - box.z;
@@ -96,52 +104,124 @@ function obstacleOffset(x: number, z: number, box: ObstacleBox): [number, number
   ];
 }
 
-function pathClearance(pose: RobotPose, heading: number, obstacles: ObstacleBox[]): number {
-  const stepX = Math.sin(heading) * 0.25;
-  const stepZ = Math.cos(heading) * 0.25;
-  for (let step = 1; step <= 24; step++) {
+function pathClearance(
+  pose: RobotPose,
+  heading: number,
+  obstacles: ObstacleBox[],
+  maxDist = 10
+): number {
+  const stepDist = 0.25;
+  const maxSteps = Math.round(maxDist / stepDist);
+  const stepX = Math.sin(heading) * stepDist;
+  const stepZ = Math.cos(heading) * stepDist;
+  for (let step = 1; step <= maxSteps; step++) {
     const x = pose.x + step * stepX;
     const z = pose.z + step * stepZ;
-    if (clampToArena(x) !== x || clampToArena(z) !== z) return (step - 1) * 0.25;
+    if (clampToArena(x) !== x || clampToArena(z) !== z) return (step - 1) * stepDist;
     for (const obstacle of obstacles) {
       const [dx, dz] = obstacleOffset(x, z, obstacle);
-      if (dx * dx + dz * dz < ROBOT_COLLISION_RADIUS ** 2 - 1e-8) return (step - 1) * 0.25;
+      if (dx * dx + dz * dz < ROBOT_COLLISION_RADIUS ** 2 - 1e-8) return (step - 1) * stepDist;
     }
   }
-  return 6;
+  return maxDist;
 }
 
 export class ArenaAutopilot {
   private targetHeading: number | null = null;
+  private decisionCount = 0;
 
   reset(): void {
     this.targetHeading = null;
+    this.decisionCount = 0;
   }
 
   drive(pose: RobotPose, obstacles: ObstacleBox[], dt: number): DriveInput {
     if (this.targetHeading === null) {
-      if (pathClearance(pose, pose.heading, obstacles) >= 2.5) {
+      const aheadClearance = pathClearance(pose, pose.heading, obstacles, 10);
+      const curMargin = wallMarginAt(pose.x, pose.z);
+      const aheadX = pose.x + Math.sin(pose.heading) * 3.5;
+      const aheadZ = pose.z + Math.cos(pose.heading) * 3.5;
+      const aheadMargin = wallMarginAt(aheadX, aheadZ);
+      const huggingWall =
+        curMargin < 2.6 && aheadMargin < 2.8 && aheadMargin <= curMargin + 0.6;
+
+      if (aheadClearance >= 2.6 && !huggingWall) {
         return { throttle: 0.72, steering: 0 };
       }
 
-      // Prefer open directions with enough space to leave the wall or corner.
+      const nearWall = curMargin < 3.4;
+      const turnSignPref = this.decisionCount % 2 === 0 ? 1 : -1;
+
+      // Score 36 candidate directions:
+      // - In the interior: take the smallest clear turn around obstacles (avoid over-rotating).
+      // - Near walls: turn cleanly inward (~100-135 deg) without hugging walls or doing 180 deg U-turns.
       let bestScore = -Infinity;
-      for (let index = 1; index < 24; index++) {
-        const turn = (index <= 12 ? index : index - 24) * Math.PI / 12;
+      let bestHeading: number | null = null;
+      let fallbackClearance = -1;
+      let fallbackHeading: number | null = null;
+
+      for (let index = 1; index < 36; index++) {
+        const turn = normalizeAngle((index * Math.PI) / 18);
+        const absTurn = Math.abs(turn);
         const heading = pose.heading + turn;
-        const clearance = pathClearance(pose, heading, obstacles);
-        const score = clearance - Math.abs(turn) * 0.35;
-        if (clearance >= 2.5 && score > bestScore) {
-          this.targetHeading = heading;
-          bestScore = score;
+        const clearance = pathClearance(pose, heading, obstacles, 10);
+        if (clearance > fallbackClearance) {
+          fallbackClearance = clearance;
+          fallbackHeading = heading;
         }
+        if (clearance < 2.6) continue;
+
+        const probe = Math.min(clearance, 5.5);
+        const px = pose.x + Math.sin(heading) * probe;
+        const pz = pose.z + Math.cos(heading) * probe;
+        const mx = pose.x + Math.sin(heading) * (probe * 0.5);
+        const mz = pose.z + Math.cos(heading) * (probe * 0.5);
+        const endMargin = wallMarginAt(px, pz);
+        const midMargin = wallMarginAt(mx, mz);
+
+        // Cap wall-margin reward once safely inside the arena (4.2u) so interior turns don't pull backward.
+        let score =
+          Math.min(clearance, 7.0) * 0.65 +
+          Math.min(endMargin, 4.2) * 0.75 +
+          Math.min(midMargin, 3.6) * 0.35;
+
+        if (endMargin < 3.2) {
+          score -= (3.2 - endMargin) * 2.5;
+        }
+
+        if (nearWall) {
+          // Prefer natural diagonal inward turns over wall-hugging (<95 deg) or full U-turns (>140 deg).
+          score -= absTurn * 0.45;
+          if (absTurn > 2.45) {
+            score -= (absTurn - 2.45) * 2.2;
+          }
+          if (Math.sign(turn) === turnSignPref) score += 0.35;
+        } else {
+          // Strongly prefer minimal turn angles to glide smoothly around obstacles.
+          score -= absTurn * 1.35;
+          if (Math.sign(turn) === turnSignPref) score += 0.18;
+        }
+
+        if (score > bestScore) {
+          bestScore = score;
+          bestHeading = heading;
+        }
+      }
+
+      this.decisionCount++;
+      if (bestHeading !== null) {
+        this.targetHeading = bestHeading;
+      } else if (fallbackHeading !== null && fallbackClearance >= 0.75) {
+        this.targetHeading = fallbackHeading;
+      } else {
+        return { throttle: -0.4, steering: 0.35 };
       }
     }
 
     if (this.targetHeading === null) return { throttle: 0, steering: 0 };
-    const remaining = this.targetHeading - pose.heading;
-    if (Math.abs(remaining) < 0.001) {
-      this.reset();
+    const remaining = normalizeAngle(this.targetHeading - pose.heading);
+    if (Math.abs(remaining) < 0.01) {
+      this.targetHeading = null;
       return { throttle: 0, steering: 0 };
     }
     const maxTurn = MAX_ANGULAR_SPEED * Math.max(dt, 0.0001);
